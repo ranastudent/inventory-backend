@@ -15,21 +15,40 @@ export interface PlanLimits {
   chatMessagesPerMonth: number | null;
 }
 
-export const PLANS: Record<Plan, { name: string; priceBdtPerMonth: number; limits: PlanLimits }> = {
+export const FEATURES = [
+  "shareLinks",
+  "stockCount",
+  "cashbook",
+  "labels",
+  "purchaseOrders",
+  "priceLists",
+  "loyalty",
+  "installments",
+  "advancedReports",
+  "apiAccess"
+] as const;
+export type Feature = (typeof FEATURES)[number];
+const FREE_FEATURES: Feature[] = ["shareLinks", "stockCount", "cashbook", "labels"];
+const BASIC_FEATURES: Feature[] = [...FREE_FEATURES, "purchaseOrders", "priceLists", "loyalty", "installments", "advancedReports"];
+
+export const PLANS: Record<Plan, { name: string; priceBdtPerMonth: number; limits: PlanLimits; features: Feature[] }> = {
   FREE: {
     name: "Free",
     priceBdtPerMonth: 0,
-    limits: { products: 200, users: 3, warehouses: 2, salesPerMonth: 500, aiPerDay: 10, smsPerMonth: 50, shipmentsPerMonth: 30, chatMessagesPerMonth: 300 }
+    limits: { products: 200, users: 3, warehouses: 2, salesPerMonth: 500, aiPerDay: 10, smsPerMonth: 50, shipmentsPerMonth: 30, chatMessagesPerMonth: 300 },
+    features: FREE_FEATURES
   },
   BASIC: {
     name: "Basic",
     priceBdtPerMonth: 499,
-    limits: { products: 2000, users: 10, warehouses: 5, salesPerMonth: 5000, aiPerDay: 50, smsPerMonth: 500, shipmentsPerMonth: 500, chatMessagesPerMonth: 5000 }
+    limits: { products: 2000, users: 10, warehouses: 5, salesPerMonth: 5000, aiPerDay: 50, smsPerMonth: 500, shipmentsPerMonth: 500, chatMessagesPerMonth: 5000 },
+    features: BASIC_FEATURES
   },
   PRO: {
     name: "Pro",
     priceBdtPerMonth: 1499,
-    limits: { products: null, users: null, warehouses: null, salesPerMonth: null, aiPerDay: 200, smsPerMonth: 3000, shipmentsPerMonth: null, chatMessagesPerMonth: null }
+    limits: { products: null, users: null, warehouses: null, salesPerMonth: null, aiPerDay: 200, smsPerMonth: 3000, shipmentsPerMonth: null, chatMessagesPerMonth: null },
+    features: [...FEATURES]
   }
 };
 
@@ -87,4 +106,47 @@ export async function assertWithinLimit(db: Db, businessId: string, key: LimitKe
 export async function aiLimitFor(businessId: string) {
   const b = await prisma.business.findUniqueOrThrow({ where: { id: businessId }, select: { plan: true, planExpiresAt: true, aiDailyLimit: true } });
   return Math.min(b.aiDailyLimit, PLANS[effectivePlan(b)].limits.aiPerDay);
+}
+
+const FEATURE_LABEL: Record<Feature, string> = {
+  shareLinks: "Invoice and statement links",
+  stockCount: "Stock counting",
+  cashbook: "Cashbook and day closing",
+  labels: "Barcode labels",
+  purchaseOrders: "Purchase orders",
+  priceLists: "Price lists",
+  loyalty: "Loyalty points and coupons",
+  installments: "Installments",
+  advancedReports: "Advanced reports",
+  apiAccess: "API keys and webhooks"
+};
+
+export async function hasFeature(db: Db, businessId: string, feature: Feature) {
+  const b = await db.business.findUniqueOrThrow({ where: { id: businessId }, select: { plan: true, planExpiresAt: true } });
+  return PLANS[effectivePlan(b)].features.includes(feature);
+}
+
+/** Throws 402 when the business's plan does not include the feature. */
+export async function assertFeature(db: Db, businessId: string, feature: Feature) {
+  const b = await db.business.findUniqueOrThrow({ where: { id: businessId }, select: { plan: true, planExpiresAt: true } });
+  const plan = effectivePlan(b);
+  if (PLANS[plan].features.includes(feature)) return;
+  const needed = (["FREE", "BASIC", "PRO"] as Plan[]).find((p) => PLANS[p].features.includes(feature));
+  throw new HttpError(402, `${FEATURE_LABEL[feature]} is not included in the ${PLANS[plan].name} plan. Upgrade to ${needed ? PLANS[needed].name : "a paid plan"}.`, {
+    plan,
+    feature,
+    requiredPlan: needed
+  });
+}
+
+/** Express middleware form of assertFeature */
+export function requireFeature(feature: Feature) {
+  return async (req: import("express").Request, _res: import("express").Response, next: import("express").NextFunction) => {
+    try {
+      await assertFeature(prisma, req.user!.businessId, feature);
+      next();
+    } catch (e) {
+      next(e);
+    }
+  };
 }

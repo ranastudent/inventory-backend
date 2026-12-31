@@ -2,7 +2,7 @@ import { Router } from "express";
 import { z } from "zod";
 import type { Prisma } from "@prisma/client";
 import { prisma } from "../lib/prisma";
-import { badRequest, notFound } from "../lib/errors";
+import { HttpError, badRequest, notFound } from "../lib/errors";
 import { bid } from "../middleware/auth";
 import { withTx } from "../lib/tx";
 import { logActivity } from "../lib/activity";
@@ -14,6 +14,9 @@ import { dec, money, sum } from "../lib/decimal";
 import { parseRange } from "../lib/time";
 import { detectAnomalies } from "../services/anomalies";
 import { assertWithinLimit } from "../services/plans";
+import { recordCash } from "../services/cashbook";
+import { checkCoupon, customerPriceResolver, pointsEarnedFor, redemptionValue, useCoupon } from "../services/pricing";
+import { assertFeature, hasFeature } from "../services/plans";
 
 export const salesRouter = Router();
 
@@ -33,6 +36,8 @@ export const saleCreateSchema = z.object({
     .min(1)
     .max(500),
   discount: zMoney().optional(),
+  couponCode: z.string().trim().min(1).max(40).optional(),
+  redeemPoints: z.number().int().min(1).optional(),
   vat: zMoney().optional(),
   paid: zMoney().optional(),
   paymentMethod: zPaymentMethod.optional(),
@@ -101,10 +106,11 @@ export async function createSale(tx: Prisma.TransactionClient, businessId: strin
     if (!customer) throw badRequest("Customer not found");
   }
   const products = await loadProducts(tx, businessId, data.items.map((i) => i.productId));
+  const listPrice = await customerPriceResolver(tx, businessId, customer, data.items.map((i) => i.productId));
 
   const lines = data.items.map((i) => {
     const p = products.get(i.productId)!;
-    const unitPrice = i.unitPrice ?? p.salePrice;
+    const unitPrice = i.unitPrice ?? listPrice?.(p.id, i.quantity) ?? p.salePrice;
     return {
       productId: p.id,
       quantity: i.quantity,
@@ -116,8 +122,29 @@ export async function createSale(tx: Prisma.TransactionClient, businessId: strin
     };
   });
   const subtotal = money(sum(lines.map((l) => l.total)));
-  const discount = money(data.discount ?? 0);
-  if (discount.greaterThan(subtotal)) throw badRequest("Discount cannot exceed the subtotal");
+  const manualDiscount = money(data.discount ?? 0);
+  if (manualDiscount.greaterThan(subtotal)) throw badRequest("Discount cannot exceed the subtotal");
+  let couponDiscount = dec(0);
+  let couponId: string | null = null;
+  let couponCode: string | null = null;
+  if (data.couponCode) {
+    await assertFeature(tx, businessId, "loyalty");
+    const c = await checkCoupon(tx, businessId, data.couponCode, subtotal.sub(manualDiscount));
+    couponDiscount = c.discount;
+    couponId = c.coupon.id;
+    couponCode = c.coupon.code;
+  }
+  const loyalty = await tx.business.findUniqueOrThrow({
+    where: { id: businessId },
+    select: { loyaltyEnabled: true, loyaltyEarnPer: true, loyaltyPointValue: true, loyaltyMinRedeem: true }
+  });
+  let pointsDiscount = dec(0);
+  if (data.redeemPoints) {
+    await assertFeature(tx, businessId, "loyalty");
+    if (!customer) throw badRequest("Points can only be redeemed for a customer");
+    pointsDiscount = redemptionValue(loyalty, data.redeemPoints, customer.loyaltyPoints, subtotal.sub(manualDiscount).sub(couponDiscount));
+  }
+  const discount = money(manualDiscount.add(couponDiscount).add(pointsDiscount));
   let vat: Prisma.Decimal;
   if (data.vat !== undefined) vat = money(data.vat);
   else {
@@ -162,9 +189,40 @@ export async function createSale(tx: Prisma.TransactionClient, businessId: strin
       costTotal,
       paymentMethod: data.paymentMethod ?? (paid.isZero() ? "DUE" : "CASH"),
       note: data.note ?? null,
-      userId
+      userId,
+      couponCode,
+      couponDiscount,
+      pointsRedeemed: data.redeemPoints ?? 0,
+      pointsDiscount
     }
   });
+  if (couponId) await useCoupon(tx, couponId);
+  await recordCash(tx, {
+    businessId,
+    method: data.paymentMethod && data.paymentMethod !== "DUE" ? data.paymentMethod : "CASH",
+    amount: paid,
+    direction: "IN",
+    refType: "SALE",
+    refId: sale.id,
+    note: invoiceNo,
+    userId
+  });
+  // Loyalty: redeem first, then earn on the amount after discounts (VAT excluded)
+  if (customer && (data.redeemPoints || loyalty.loyaltyEnabled)) {
+    const earned = (await hasFeature(tx, businessId, "loyalty")) ? pointsEarnedFor(loyalty, total.sub(vat)) : 0;
+    const net = earned - (data.redeemPoints ?? 0);
+    if (data.redeemPoints) {
+      await tx.loyaltyTransaction.create({ data: { businessId, customerId: customer.id, saleId: sale.id, type: "REDEEM", points: -data.redeemPoints, note: invoiceNo } });
+    }
+    if (earned) {
+      await tx.loyaltyTransaction.create({ data: { businessId, customerId: customer.id, saleId: sale.id, type: "EARN", points: earned, note: invoiceNo } });
+      await tx.sale.update({ where: { id: sale.id }, data: { pointsEarned: earned } });
+    }
+    if (net) {
+      const n = await tx.$executeRaw`UPDATE "Customer" SET "loyaltyPoints" = "loyaltyPoints" + ${net} WHERE "id" = ${customer.id} AND "loyaltyPoints" + ${net} >= 0`;
+      if (n === 0) throw new HttpError(409, "The customer's points changed during the sale, please retry");
+    }
+  }
 
   for (const l of lines) {
     const product = products.get(l.productId)!;

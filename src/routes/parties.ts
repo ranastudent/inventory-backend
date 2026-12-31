@@ -6,7 +6,7 @@ import { badRequest, notFound } from "../lib/errors";
 import { bid, requireRole } from "../middleware/auth";
 import { withTx } from "../lib/tx";
 import { logActivity } from "../lib/activity";
-import { boolQuery, pageQuery, paging, zMoney, zOptText } from "../lib/validate";
+import { boolQuery, pageQuery, paging, zMoney, zOptText, zId } from "../lib/validate";
 import { buildLedger, type RawEntry } from "../services/ledger";
 import { dec } from "../lib/decimal";
 
@@ -19,8 +19,15 @@ const customerFields = {
   name: z.string().trim().min(1).max(120),
   phone: zOptText(30),
   address: zOptText(300),
-  creditLimit: zMoney().optional().nullable()
+  creditLimit: zMoney().optional().nullable(),
+  priceListId: zId.optional().nullable()
 };
+
+async function assertPriceList(businessId: string, id: string | null | undefined) {
+  if (!id) return;
+  const pl = await prisma.priceList.findFirst({ where: { id, businessId } });
+  if (!pl) throw badRequest("Price list not found");
+}
 const customerCreate = z.object({ ...customerFields, openingBalance: zMoney().optional() });
 const customerUpdate = z.object({ ...customerFields, name: customerFields.name.optional() });
 
@@ -44,6 +51,7 @@ customersRouter.get("/:id", async (req, res) => {
 
 customersRouter.post("/", async (req, res) => {
   const data = customerCreate.parse(req.body);
+  await assertPriceList(bid(req), data.priceListId);
   const c = await withTx(async (tx) => {
     const created = await tx.customer.create({
       data: {
@@ -52,6 +60,7 @@ customersRouter.post("/", async (req, res) => {
         phone: data.phone ?? null,
         address: data.address ?? null,
         creditLimit: data.creditLimit ?? null,
+        priceListId: data.priceListId ?? null,
         balanceDue: data.openingBalance ?? 0
       }
     });
@@ -66,9 +75,11 @@ customersRouter.put("/:id", async (req, res) => {
   const existing = await prisma.customer.findFirst({ where: { id: String(req.params.id), businessId: bid(req) } });
   if (!existing) throw notFound("Customer");
   if (data.creditLimit !== undefined && req.user!.role === "STAFF") throw badRequest("Only an owner or manager can change a credit limit");
+  if (data.priceListId !== undefined && req.user!.role === "STAFF") throw badRequest("Only an owner or manager can change a customer's price list");
+  await assertPriceList(existing.businessId, data.priceListId);
   const c = await prisma.customer.update({
     where: { id: existing.id },
-    data: { name: data.name, phone: data.phone, address: data.address, creditLimit: data.creditLimit }
+    data: { name: data.name, phone: data.phone, address: data.address, creditLimit: data.creditLimit, priceListId: data.priceListId }
   });
   res.json(c);
 });
@@ -91,6 +102,11 @@ customersRouter.get("/:id/ledger", async (req, res) => {
   const { from } = ledgerQuery.parse(req.query);
   const c = await prisma.customer.findFirst({ where: { id: String(req.params.id), businessId } });
   if (!c) throw notFound("Customer");
+  res.json({ customer: c, ...(await customerLedger(businessId, c, from ? new Date(from) : undefined)) });
+});
+
+/** Customer ledger (sales, payments, returns) with running balance. Also used by the public statement link. */
+export async function customerLedger(businessId: string, c: { id: string; balanceDue: Prisma.Decimal }, since?: Date) {
   const [sales, payments, returns] = await Promise.all([
     prisma.sale.findMany({ where: { businessId, customerId: c.id } }),
     prisma.payment.findMany({ where: { businessId, customerId: c.id, partyType: "CUSTOMER" } }),
@@ -117,8 +133,8 @@ customersRouter.get("/:id/ledger", async (req, res) => {
     })),
     ...returns
   ];
-  res.json({ customer: c, ...buildLedger(entries, c.balanceDue, from ? new Date(from) : undefined) });
-});
+  return buildLedger(entries, c.balanceDue, since);
+}
 
 // ---------------- Suppliers ----------------
 export const suppliersRouter = Router();

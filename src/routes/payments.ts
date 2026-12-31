@@ -8,6 +8,8 @@ import { withTx } from "../lib/tx";
 import { logActivity } from "../lib/activity";
 import { pageQuery, paging, zDate, zId, zMoney, zOptText, zPaymentMethod } from "../lib/validate";
 import { parseRange } from "../lib/time";
+import { recordCash } from "../services/cashbook";
+import { allocateToInstallments } from "../services/installments";
 
 export const paymentsRouter = Router();
 
@@ -41,6 +43,7 @@ paymentsRouter.post("/", async (req, res) => {
         throw badRequest(`Amount exceeds the customer's due (${c.balanceDue})`);
       }
       await tx.customer.update({ where: { id: c.id }, data: { balanceDue: { decrement: data.amount } } });
+      await allocateToInstallments(tx, businessId, c.id, data.amount);
       partyName = c.name;
     } else {
       const s = await tx.supplier.findFirst({ where: { id: data.supplierId, businessId } });
@@ -64,6 +67,16 @@ paymentsRouter.post("/", async (req, res) => {
         userId: req.user!.id
       },
       include: { customer: true, supplier: true }
+    });
+    await recordCash(tx, {
+      businessId,
+      method: p.method,
+      amount: p.amount,
+      direction: data.partyType === "CUSTOMER" ? "IN" : "OUT",
+      refType: "PAYMENT",
+      refId: p.id,
+      note: partyName,
+      userId: req.user!.id
     });
     await logActivity(tx, req, "create", "payment", p.id, {
       partyType: data.partyType,

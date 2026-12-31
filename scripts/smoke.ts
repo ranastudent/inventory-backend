@@ -239,7 +239,59 @@ async function phase4() {
   await call("GET", "/api/forecast");
 }
 
-const phases: Record<number, () => Promise<void>> = { 1: phase1, 2: phase2, 3: phase3, 4: phase4 };
+async function phase5() {
+  // The smoke business is on FREE: free features are exercised, premium ones must answer 402
+  const plans = await call("GET", "/api/plans", undefined, [200], false);
+  check("plans list features", plans?.[1]?.features?.includes("purchaseOrders"), plans?.[1]);
+  const p = await call("POST", "/api/products", { name: "Smoke Dal", unit: "kg", costPrice: 100, salePrice: 130, openingStock: 20, barcode: `SMD${Date.now()}` });
+  const c = await call("POST", "/api/customers", { name: "Smoke Link", phone: "01755667788" });
+  const sale = await call("POST", "/api/sales", { customerId: c.id, items: [{ productId: p.id, quantity: 2 }], paid: 200, vat: 0 });
+  const link = await call("POST", `/api/share/sales/${sale.id}`);
+  check("whatsapp link", link?.whatsappUrl?.startsWith("https://wa.me/8801755667788"), link);
+  const pub = await call("GET", `/api/p/invoice/${link.token}`, undefined, [200], false);
+  check("public invoice has no cost", pub?.total === "260" && !JSON.stringify(pub).includes("cost"), pub);
+  const page = await fetch(`${BASE}/api/p/invoice/${link.token}/view`);
+  check("public invoice page", page.status === 200 && (await page.text()).includes("Smoke Dal"), page.status);
+  const pdf = await fetch(`${BASE}/api/p/invoice/${link.token}/pdf`);
+  check("public invoice pdf", pdf.headers.get("content-type") === "application/pdf", pdf.status);
+  const st = await call("POST", `/api/share/customers/${c.id}`);
+  const stmt = await call("GET", `/api/p/statement/${st.token}`, undefined, [200], false);
+  check("public statement", stmt?.balanceDue === "60", stmt);
+  await call("DELETE", `/api/share/sales/${sale.id}`, undefined, [204]);
+  await call("GET", `/api/p/invoice/${link.token}`, undefined, [404], false);
+
+  const count = await call("POST", "/api/stock-counts", { productIds: [p.id] }, [201]);
+  for (let i = 0; i < 17; i++) await call("POST", `/api/stock-counts/${count.id}/scan`, { barcode: p.barcode });
+  const done = await call("POST", `/api/stock-counts/${count.id}/complete`, {});
+  check("stock count adjusted", done?.adjusted?.[0]?.quantity === "-1", done?.adjusted);
+
+  let acc = await call("GET", "/api/cashbook/accounts");
+  let cash = acc?.items?.find((a: any) => a.type === "CASH");
+  const entries = await call("GET", `/api/cashbook/entries?accountId=${cash?.id}`);
+  check("cashbook recorded today's sales", entries?.items?.some((e: any) => e.refType === "SALE"), entries?.items?.length);
+  await call("PUT", `/api/cashbook/accounts/${cash.id}`, { openingBalance: 100000 });
+  acc = await call("GET", "/api/cashbook/accounts");
+  cash = acc?.items?.find((a: any) => a.type === "CASH");
+  check("opening balance shifts balance", Number(cash?.balance) > 0 && cash?.openingBalance === "100000", cash);
+  const dc = await call("GET", "/api/cashbook/day-close");
+  check("day close preview", dc?.account?.type === "CASH" && typeof dc?.expected === "string", dc);
+  const closed = await call("POST", "/api/cashbook/day-close", { counted: dc.expected }, [201]);
+  check("day close matched", closed?.status === "matched", closed);
+
+  const lab = await fetch(`${BASE}/api/labels`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+    body: JSON.stringify({ items: [{ productId: p.id, copies: 3 }], layout: "roll-50x30" })
+  });
+  check("label pdf", lab.status === 200 && lab.headers.get("x-label-count") === "3", lab.status);
+
+  for (const path of ["/api/purchase-orders", "/api/price-lists", "/api/coupons", "/api/installments", "/api/reports/abc", "/api/loyalty/settings"]) {
+    const r = await call("GET", path, undefined, [402]);
+    check(`${path} needs a paid plan`, r?.details?.requiredPlan === "BASIC", r);
+  }
+}
+
+const phases: Record<number, () => Promise<void>> = { 1: phase1, 2: phase2, 3: phase3, 4: phase4, 5: phase5 };
 
 export function registerPhase(n: number, fn: () => Promise<void>) {
   phases[n] = fn;

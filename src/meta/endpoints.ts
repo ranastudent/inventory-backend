@@ -369,7 +369,182 @@ export const endpoints: Endpoint[] = [
     method: "GET", path: "/api/forecast/products/:id", phase: 4, access: "any", summary: "Daily forecast for one product", query: "history?, horizon?",
     response: "{ product, history: { date, units }[], days: { date, units, low, high }[] (80% band), level, trend, seasonality, total, daysOfCover, stockoutDate }",
     notes: "14-day moving average with a damped trend and Bangladesh weekday seasonality (needs 2+ weeks of sales)"
-  }
+  },
+
+  // ---- Phase 5 ---- (feature per plan in brackets; 402 { details: { plan, feature, requiredPlan } } when not included)
+  {
+    method: "GET", path: "/api/plans", phase: 5, access: "public", summary: "Plans now list included features",
+    response: "{ id, name, priceBdtPerMonth, limits, features: Feature[] }[]",
+    notes: "Features: shareLinks, stockCount, cashbook, labels (FREE+); purchaseOrders, priceLists, loyalty (incl. coupons), installments, advancedReports (BASIC+); apiAccess (PRO). GET /api/plan also returns `features`"
+  },
+  {
+    method: "POST", path: "/api/share/sales/:id", phase: 5, access: "any", summary: "Public invoice link for a sale (+ WhatsApp share link) [shareLinks]",
+    response: "{ token, url (HTML page), jsonUrl, pdfUrl, whatsappUrl (wa.me with the customer's number), message }", notes: "Idempotent: returns the same token until revoked"
+  },
+  { method: "DELETE", path: "/api/share/sales/:id", phase: 5, access: "OWNER,MANAGER", summary: "Revoke an invoice link", response: "204" },
+  {
+    method: "POST", path: "/api/share/customers/:id", phase: 5, access: "any", summary: "Public account-statement link for a customer [shareLinks]",
+    response: "{ token, url, jsonUrl, whatsappUrl, message }"
+  },
+  { method: "DELETE", path: "/api/share/customers/:id", phase: 5, access: "OWNER,MANAGER", summary: "Revoke a statement link", response: "204" },
+  {
+    method: "GET", path: "/api/p/invoice/:token", phase: 5, access: "public", summary: "Shared invoice (JSON). Also /view (mobile HTML page) and /pdf",
+    response: "{ business, invoiceNo, date, customer: { name, phone }, items: { name, unit, quantity, unitPrice, total }[], subtotal, discount, couponCode, couponDiscount, pointsRedeemed, pointsDiscount, pointsEarned, vat, total, paid, due, paymentMethod, note }",
+    notes: "Never includes cost or profit. 404 when revoked, the plan lost the feature, or the business is suspended"
+  },
+  {
+    method: "GET", path: "/api/p/statement/:token", phase: 5, access: "public", summary: "Shared customer statement (JSON). Also /view (HTML)",
+    response: "{ business, customer: { name, phone }, balanceDue, loyaltyPoints, entries: { date, type, refNo, description, debit, credit, balance }[] (last 50) }"
+  },
+
+  { method: "GET", path: "/api/purchase-orders", phase: 5, access: "OWNER,MANAGER", summary: "List purchase orders [purchaseOrders]", query: `status?=DRAFT|APPROVED|SENT|PARTIAL|RECEIVED|CANCELLED, supplierId?, ${page}`, response: list("PurchaseOrder & { supplier, _count: { items } }") },
+  {
+    method: "GET", path: "/api/purchase-orders/:id", phase: 5, access: "OWNER,MANAGER", summary: "Purchase order detail",
+    response: "PurchaseOrder & { supplier, purchases: { id, invoiceNo, date, total, due }[], items: { productId, product, quantity, unitCost, receivedQty, remainingQty, lineTotal }[] }"
+  },
+  {
+    method: "POST", path: "/api/purchase-orders", phase: 5, access: "OWNER,MANAGER", summary: "Create a draft (PO-000001)",
+    body: "{ supplierId?, warehouseId?, expectedDate?, note?, items: { productId, quantity, unitCost? (default: product cost) }[] }", response: "PurchaseOrder detail"
+  },
+  {
+    method: "POST", path: "/api/purchase-orders/from-reorder", phase: 5, access: "OWNER,MANAGER", summary: "Draft orders from reorder suggestions, one per supplier",
+    body: "{ days?, coverDays?, supplierId?, productIds? }", response: "{ created: PurchaseOrder detail[] }", notes: "400 if nothing needs reordering"
+  },
+  { method: "PUT", path: "/api/purchase-orders/:id", phase: 5, access: "OWNER,MANAGER", summary: "Edit a draft (items replace all lines)", body: "same as POST, all optional", response: "PurchaseOrder detail" },
+  { method: "DELETE", path: "/api/purchase-orders/:id", phase: 5, access: "OWNER,MANAGER", summary: "Delete a draft", response: "204" },
+  { method: "POST", path: "/api/purchase-orders/:id/approve", phase: 5, access: "OWNER", summary: "Approve a draft", response: "PurchaseOrder detail" },
+  {
+    method: "POST", path: "/api/purchase-orders/:id/send", phase: 5, access: "OWNER,MANAGER", summary: "Mark as sent; returns the supplier message",
+    response: "{ purchaseOrder, message, whatsappUrl, mailto }", notes: "PDF for the supplier: GET /api/purchase-orders/:id/pdf"
+  },
+  { method: "GET", path: "/api/purchase-orders/:id/pdf", phase: 5, access: "OWNER,MANAGER", summary: "Purchase order PDF", response: "application/pdf" },
+  {
+    method: "POST", path: "/api/purchase-orders/:id/receive", phase: 5, access: "OWNER,MANAGER", summary: "Receive goods (partial or full): creates a purchase",
+    body: "{ items?: { productId, quantity, unitCost?, batchNo?, expiryDate?, serials? }[] (omit = everything remaining), date?, discount?, paid?, method?, note? }",
+    response: "{ purchaseOrder, purchase }", notes: "Status becomes PARTIAL or RECEIVED. 400 when receiving more than ordered"
+  },
+  { method: "POST", path: "/api/purchase-orders/:id/cancel", phase: 5, access: "OWNER,MANAGER", summary: "Cancel (not once fully received)", response: "PurchaseOrder detail" },
+
+  { method: "GET", path: "/api/stock-counts", phase: 5, access: "any", summary: "List stock counts [stockCount]", query: `status?=OPEN|COMPLETED|CANCELLED, ${page}`, response: list("StockCount") },
+  {
+    method: "POST", path: "/api/stock-counts", phase: 5, access: "OWNER,MANAGER", summary: "Open a count (CNT-000001) for a warehouse",
+    body: "{ warehouseId?, categoryId?, productIds?, note? }", response: "StockCount detail", notes: "One open count per warehouse"
+  },
+  {
+    method: "GET", path: "/api/stock-counts/:id", phase: 5, access: "any", summary: "Count with variance",
+    response: "StockCount & { warehouse, items: { productId, product, currentQty, expectedQty, countedQty, difference, valueDifference, countedAt }[], summary: { totalProducts, counted, remaining, withDifference, shortValue, excessValue, netValue } }",
+    notes: "expectedQty is the warehouse stock when the product was first counted, so sales during the count are not differences"
+  },
+  { method: "POST", path: "/api/stock-counts/:id/scan", phase: 5, access: "any", summary: "Scan to count (mobile)", body: "{ barcode | productId, quantity?=1, mode?=add|set }", response: "{ product, countedQty, expectedQty }" },
+  { method: "PUT", path: "/api/stock-counts/:id/items", phase: 5, access: "any", summary: "Set counted quantities", body: "{ items: { productId, countedQty }[] }", response: "StockCount detail" },
+  { method: "DELETE", path: "/api/stock-counts/:id/items/:productId", phase: 5, access: "any", summary: "Clear one counted value", response: "204" },
+  {
+    method: "POST", path: "/api/stock-counts/:id/complete", phase: 5, access: "OWNER,MANAGER", summary: "Finish; apply differences as adjustments",
+    body: "{ apply?=true, note? }", response: "StockCount detail & { adjusted: { productId, name, quantity }[], skipped: { productId, name, difference, reason }[] }",
+    notes: "Serial-tracked products are skipped (adjust them with serial numbers)"
+  },
+  { method: "POST", path: "/api/stock-counts/:id/cancel", phase: 5, access: "OWNER,MANAGER", summary: "Cancel an open count", response: "204" },
+
+  { method: "GET", path: "/api/price-lists", phase: 5, access: "any", summary: "Price lists [priceLists]", response: "PriceList & { _count: { items, customers } }[]" },
+  { method: "GET", path: "/api/price-lists/:id", phase: 5, access: "any", summary: "Price list with entries", response: "PriceList & { items: { productId, product, minQty, price }[] }" },
+  {
+    method: "POST", path: "/api/price-lists", phase: 5, access: "OWNER,MANAGER", summary: "Create (e.g. Wholesale, Dealer)",
+    body: "{ name, note?, items?: { productId, minQty?=1, price }[] }", response: "PriceList detail", notes: "Quantity breaks: the entry with the highest minQty not above the quantity applies"
+  },
+  { method: "PUT", path: "/api/price-lists/:id", phase: 5, access: "OWNER,MANAGER", summary: "Rename / activate", body: "{ name?, note?, active? }", response: "PriceList detail" },
+  { method: "PUT", path: "/api/price-lists/:id/items", phase: 5, access: "OWNER,MANAGER", summary: "Replace all entries", body: "{ items: { productId, minQty?, price }[] }", response: "PriceList detail" },
+  { method: "PUT", path: "/api/price-lists/:id/customers", phase: 5, access: "OWNER,MANAGER", summary: "Assign customers", body: "{ customerIds }", response: "{ assigned }", notes: "Customers also accept priceListId on POST/PUT /api/customers (owner/manager)" },
+  { method: "DELETE", path: "/api/price-lists/:id", phase: 5, access: "OWNER,MANAGER", summary: "Delete", response: "204" },
+  {
+    method: "POST", path: "/api/price-lists/quote", phase: 5, access: "any", summary: "Price a cart for a customer before selling",
+    body: "{ customerId? | priceListId?, items: { productId, quantity }[] }", response: "{ priceList, items: { productId, name, quantity, regularPrice, unitPrice, fromList, total }[] }"
+  },
+  {
+    method: "POST", path: "/api/sales", phase: 5, access: "any", summary: "Sales gain price lists, coupons and loyalty",
+    body: "Phase 1-3 body + { couponCode?, redeemPoints? }",
+    response: "Sale & { couponCode, couponDiscount, pointsRedeemed, pointsDiscount, pointsEarned }",
+    notes: "Without unitPrice, the customer's price list price applies. discount = manual + coupon + points. Points are earned on total excluding VAT; returns take back earned points. Every sale, payment, purchase, expense and return also writes a cashbook entry"
+  },
+
+  { method: "GET", path: "/api/coupons", phase: 5, access: "any", summary: "Coupons [loyalty]", query: `status?=active|inactive|scheduled|expired|used_up, ${page}`, response: list("Coupon & { status }") },
+  {
+    method: "POST", path: "/api/coupons", phase: 5, access: "OWNER,MANAGER", summary: "Create a coupon (code is upper-cased)",
+    body: "{ code, description?, type: PERCENT|FIXED, value, minAmount?, maxDiscount?, startsAt?, endsAt?, usageLimit?, active? }", response: "Coupon & { status }"
+  },
+  { method: "PUT", path: "/api/coupons/:id", phase: 5, access: "OWNER,MANAGER", summary: "Update a coupon", body: "any POST field", response: "Coupon & { status }" },
+  { method: "DELETE", path: "/api/coupons/:id", phase: 5, access: "OWNER,MANAGER", summary: "Delete a coupon", response: "204" },
+  { method: "POST", path: "/api/coupons/validate", phase: 5, access: "any", summary: "Check a code at the till", body: "{ code, amount }", response: "{ valid, code, type, value, discount, payable }", notes: "400 with the reason when it cannot be used" },
+  { method: "GET", path: "/api/loyalty/settings", phase: 5, access: "any", summary: "Loyalty settings [loyalty]", response: "{ loyaltyEnabled, loyaltyEarnPer, loyaltyPointValue, loyaltyMinRedeem, example }" },
+  { method: "PUT", path: "/api/loyalty/settings", phase: 5, access: "OWNER", summary: "Update loyalty settings", body: "{ loyaltyEnabled?, loyaltyEarnPer? (taka per point), loyaltyPointValue? (taka per point), loyaltyMinRedeem? }", response: "settings" },
+  { method: "GET", path: "/api/loyalty/customers/:id", phase: 5, access: "any", summary: "Customer points and history", query: page, response: "{ customer: { id, name, phone, loyaltyPoints }, pointsValue, items: LoyaltyTransaction (EARN|REDEEM|RETURN|ADJUST)[], total, page, pageSize }" },
+  { method: "POST", path: "/api/loyalty/customers/:id/adjust", phase: 5, access: "OWNER", summary: "Add or remove points", body: "{ points (non-zero integer), note? }", response: "{ id, name, loyaltyPoints }" },
+  { method: "GET", path: "/api/loyalty/preview", phase: 5, access: "any", summary: "Points a bill would earn", query: "amount", response: "{ amount, points }" },
+
+  { method: "GET", path: "/api/cashbook/accounts", phase: 5, access: "any", summary: "Money accounts and balances [cashbook]", response: "{ items: Account { id, name, type: CASH|BKASH|NAGAD|CARD|BANK, isDefault, openingBalance, balance, active }[], total }", notes: "A default account per payment method is created on first use" },
+  { method: "POST", path: "/api/cashbook/accounts", phase: 5, access: "OWNER", summary: "Add an account (e.g. a second bank)", body: "{ name, type, openingBalance?, isDefault? }", response: "Account" },
+  { method: "PUT", path: "/api/cashbook/accounts/:id", phase: 5, access: "OWNER", summary: "Rename / deactivate / make default / set opening balance", body: "{ name?, active?, isDefault?: true, openingBalance? (money held before the cashbook started; shifts the balance) }", response: "Account" },
+  {
+    method: "GET", path: "/api/cashbook/entries", phase: 5, access: "OWNER,MANAGER", summary: "Cashbook entries",
+    query: `accountId?, from?, to?, refType? (SALE|PAYMENT|PURCHASE|EXPENSE|SALE_RETURN|PURCHASE_RETURN|MANUAL|TRANSFER|DAY_CLOSE), direction?=IN|OUT, ${page}`,
+    response: "{ items: CashEntry & { account }[], total, page, pageSize, totalIn, totalOut, net, opening, closing (opening/closing only with accountId) }"
+  },
+  { method: "POST", path: "/api/cashbook/entries", phase: 5, access: "OWNER,MANAGER", summary: "Manual entry (capital in, owner withdrawal...)", body: "{ accountId, direction: IN|OUT, amount, note, date? }", response: "CashEntry" },
+  { method: "POST", path: "/api/cashbook/transfer", phase: 5, access: "OWNER,MANAGER", summary: "Move money between accounts (e.g. bKash → Bank)", body: "{ fromAccountId, toAccountId, amount, note?, date? }", response: "{ from, to, amount }" },
+  {
+    method: "GET", path: "/api/cashbook/day-close", phase: 5, access: "any", summary: "End-of-day figures for an account (default Cash, today)",
+    query: "accountId?, date?=YYYY-MM-DD", response: "{ account, date, opening, expected, breakdown: { refType, direction, count, amount }[], closed: DayClose | null }"
+  },
+  {
+    method: "POST", path: "/api/cashbook/day-close", phase: 5, access: "any", summary: "Close the day with the counted cash",
+    body: "{ accountId?, date?, counted, note?, adjust?=true }", response: "DayClose & { status: matched|short|over }",
+    notes: "With adjust, the difference is booked (DAY_CLOSE entry) so the book matches the drawer. 409 if already closed"
+  },
+  { method: "GET", path: "/api/cashbook/day-closes", phase: 5, access: "OWNER,MANAGER", summary: "Past day closings", query: `accountId?, ${page}`, response: list("DayClose & { account }") },
+
+  {
+    method: "POST", path: "/api/installments", phase: 5, access: "OWNER,MANAGER", summary: "Split a customer's due into installments [installments]",
+    body: "{ customerId, saleId?, totalAmount? (default: sale due or customer due), count (2-60), frequency?=MONTHLY|WEEKLY|BIWEEKLY|DAILY, startDate?, note? }",
+    response: "InstallmentPlan view", notes: "Cannot exceed the due not already in another active plan"
+  },
+  {
+    method: "GET", path: "/api/installments", phase: 5, access: "any", summary: "Installment plans", query: `status?=ACTIVE|COMPLETED|CANCELLED, customerId?, ${page}`,
+    response: list("InstallmentPlan & { customer, installments: { seq, dueDate, amount, paidAmount, status: PENDING|PARTIAL|PAID, overdue, remaining }[], paidAmount, remainingAmount, nextDue, overdueCount, overdueAmount }")
+  },
+  { method: "GET", path: "/api/installments/due", phase: 5, access: "any", summary: "Overdue and due-soon installments", query: "days?=7", response: "{ items: { installmentId, planId, customer, seq, dueDate, remaining, overdue, daysLate }[], overdueTotal }" },
+  { method: "GET", path: "/api/installments/:id", phase: 5, access: "any", summary: "Plan detail", response: "InstallmentPlan view" },
+  {
+    method: "POST", path: "/api/installments/:id/pay", phase: 5, access: "any", summary: "Take an installment payment",
+    body: "{ amount, method?, note?, date? }", response: "{ payment, allocated: { installmentId, seq, amount }[], unallocated, plan }",
+    notes: "Customer payments through POST /api/payments are also applied to the earliest unpaid installments"
+  },
+  { method: "POST", path: "/api/installments/:id/cancel", phase: 5, access: "OWNER,MANAGER", summary: "Cancel a plan (the due stays)", response: "InstallmentPlan view" },
+
+  { method: "GET", path: "/api/labels/layouts", phase: 5, access: "any", summary: "Label sheet layouts [labels]", response: "{ id, description, perPage, widthMm, heightMm }[]" },
+  {
+    method: "POST", path: "/api/labels", phase: 5, access: "any", summary: "Barcode label PDF (Code 128)",
+    body: "{ items: { productId, copies?=1 }[], layout?=a4-3x8|a4-4x10|a4-5x13|roll-50x30|roll-38x25, showName?=true, showPrice?=true, showBusiness?=false, skip?=0 }",
+    response: "application/pdf (header X-Label-Count)", notes: "Uses the product barcode, or the SKU when it has none. `skip` reuses a partly used sheet"
+  },
+
+  { method: "GET", path: "/api/reports/hourly", phase: 5, access: "OWNER,MANAGER", summary: "Sales by hour and weekday [advancedReports]", query: "from?, to?", response: "{ hours: { hour, sales, revenue, profit }[24], heatmap: { day, hours: number[24], revenue }[7], busiestHours, bestDay }" },
+  {
+    method: "GET", path: "/api/reports/staff", phase: 5, access: "OWNER,MANAGER", summary: "Sales and commission per staff member", query: "from?, to?",
+    response: "{ items: { user, sales, revenue, returns, netRevenue, discountGiven, dueGiven, averageSale, profit, commissionPercent, commission }[], totalCommission }",
+    notes: "Commission = % of sales excluding VAT, after returns. Set the rate with PATCH /api/users/:id { commissionPercent }"
+  },
+  {
+    method: "GET", path: "/api/reports/margins", phase: 5, access: "OWNER,MANAGER", summary: "Profit margin per product", query: "from?, to?, categoryId?, sort?=profit|margin|revenue|lowMargin",
+    response: "{ items: { product, quantitySold, revenue, cost, profit, marginPercent, currentMarginPercent, currentMarkupPercent }[], totals, lossMaking }"
+  },
+  {
+    method: "GET", path: "/api/reports/abc", phase: 5, access: "OWNER,MANAGER", summary: "ABC analysis", query: "from?, to? (default 90 days), by?=revenue|profit, a?=80, b?=15",
+    response: "{ by, thresholds, summary: { class, products, productSharePercent, value, stockValue }[], items: { product, quantitySold, revenue, profit, stockValue, class, sharePercent, cumulativePercent }[], advice }"
+  },
+  {
+    method: "GET", path: "/api/reports/vat", phase: 5, access: "OWNER,MANAGER", summary: "VAT collected and refunded", query: "from?, to?",
+    response: "{ currentVatPercent, months: { month, sales, grossSales, taxableValue, vatCollected, vatRefunded, netVat }[], totals, split: { withVat, withoutVat } }"
+  },
+  { method: "PATCH", path: "/api/users/:id", phase: 5, access: "OWNER", summary: "Users gain commissionPercent", body: "Phase 1 fields + { commissionPercent? (0-100) }", response: "User" }
 ];
 
 export const conventions = [

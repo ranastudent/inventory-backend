@@ -5,7 +5,9 @@ const phaseTitles: Record<number, string> = {
   1: "Phase 1 - MVP",
   2: "Phase 2 - Returns, expenses, exports, settings, AI",
   3: "Phase 3 - Warehouses, batches, variants, serials, SMS, AI scan/import, anomalies",
-  4: "Phase 4 - SaaS plans, courier, chatbot, voice, forecasting"
+  4: "Phase 4 - SaaS plans, courier, chatbot, voice, forecasting",
+  5: "Phase 5 - Premium: share links, purchase orders, stock count, price lists, loyalty, cashbook, installments, labels, advanced reports",
+  6: "Phase 6 - Pharmacy edition and demo, two-step login, sessions, backup, API keys and webhooks"
 };
 
 function row(e: Endpoint) {

@@ -1,4 +1,4 @@
-import { Router } from "express";
+import { Router, type Request } from "express";
 import { z } from "zod";
 import type { Prisma } from "@prisma/client";
 import { prisma } from "../lib/prisma";
@@ -13,11 +13,12 @@ import { detectAnomalies } from "../services/anomalies";
 import { nextNumber } from "../lib/sequence";
 import { money, sum } from "../lib/decimal";
 import { parseRange } from "../lib/time";
+import { recordCash } from "../services/cashbook";
 
 export const purchasesRouter = Router();
 purchasesRouter.use(requireRole("OWNER", "MANAGER"));
 
-const createSchema = z.object({
+export const purchaseCreateSchema = z.object({
   supplierId: zId.optional().nullable(),
   warehouseId: zId.optional().nullable(),
   date: zDate.optional(),
@@ -85,10 +86,16 @@ purchasesRouter.get("/:id", async (req, res) => {
 });
 
 purchasesRouter.post("/", async (req, res) => {
-  const data = createSchema.parse(req.body);
-  const businessId = bid(req);
+  const data = purchaseCreateSchema.parse(req.body);
+  const purchase = await withTx((tx) => createPurchase(tx, req, data));
+  res.status(201).json(purchase);
+});
 
-  const purchase = await withTx(async (tx) => {
+export type PurchaseInput = z.infer<typeof purchaseCreateSchema>;
+
+/** Creates a purchase inside a transaction: stock, batches/serials, cost price, supplier due, cashbook. */
+export async function createPurchase(tx: Prisma.TransactionClient, req: Request, data: PurchaseInput, extra: { purchaseOrderId?: string } = {}) {
+  const businessId = bid(req);
     if (data.supplierId) {
       const s = await tx.supplier.findFirst({ where: { id: data.supplierId, businessId } });
       if (!s) throw badRequest("Supplier not found");
@@ -120,10 +127,12 @@ purchasesRouter.post("/", async (req, res) => {
         paid,
         due,
         paymentMethod: data.method ?? (paid.isZero() ? "DUE" : "CASH"),
+        purchaseOrderId: extra.purchaseOrderId ?? null,
         note: data.note ?? null,
         userId: req.user!.id
       }
     });
+    await recordCash(tx, { businessId, method: data.method ?? "CASH", amount: paid, direction: "OUT", refType: "PURCHASE", refId: created.id, note: invoiceNo, userId: req.user!.id });
 
     for (const l of lines) {
       const item = await tx.purchaseItem.create({
@@ -166,6 +175,4 @@ purchasesRouter.post("/", async (req, res) => {
       where: { id: created.id },
       include: { supplier: true, items: { include: { product: { select: { id: true, name: true, sku: true, unit: true } } } } }
     });
-  });
-  res.status(201).json(purchase);
-});
+}

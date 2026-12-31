@@ -8,6 +8,7 @@ import { withTx } from "../lib/tx";
 import { logActivity } from "../lib/activity";
 import { pageQuery, paging, zDate, zId, zMoney, zOptText, zPaymentMethod } from "../lib/validate";
 import { parseRange } from "../lib/time";
+import { recordCash, reverseCash } from "../services/cashbook";
 
 export const expenseCategoriesRouter = Router();
 expenseCategoriesRouter.use(requireRole("OWNER", "MANAGER"));
@@ -92,6 +93,7 @@ expensesRouter.post("/", async (req, res) => {
       },
       include
     });
+    await recordCash(tx, { businessId, method: created.method, amount: created.amount, direction: "OUT", refType: "EXPENSE", refId: created.id, note: created.category?.name ?? created.note, userId: req.user!.id, date: created.date });
     await logActivity(tx, req, "create", "expense", created.id, { amount: data.amount.toString(), category: created.category?.name ?? null });
     return created;
   });
@@ -104,10 +106,17 @@ expensesRouter.put("/:id", async (req, res) => {
   const existing = await prisma.expense.findFirst({ where: { id: String(req.params.id), businessId } });
   if (!existing) throw notFound("Expense");
   await assertCategory(businessId, data.categoryId);
-  const e = await prisma.expense.update({
-    where: { id: existing.id },
-    data: { categoryId: data.categoryId, amount: data.amount, date: data.date, method: data.method, note: data.note },
-    include
+  const e = await withTx(async (tx) => {
+    const updated = await tx.expense.update({
+      where: { id: existing.id },
+      data: { categoryId: data.categoryId, amount: data.amount, date: data.date, method: data.method, note: data.note },
+      include
+    });
+    if (!updated.amount.equals(existing.amount) || updated.method !== existing.method) {
+      await reverseCash(tx, businessId, "EXPENSE", existing.id, req.user!.id);
+      await recordCash(tx, { businessId, method: updated.method, amount: updated.amount, direction: "OUT", refType: "EXPENSE", refId: updated.id, note: updated.category?.name ?? updated.note, userId: req.user!.id, date: updated.date });
+    }
+    return updated;
   });
   res.json(e);
 });
@@ -117,6 +126,7 @@ expensesRouter.delete("/:id", async (req, res) => {
   if (!existing) throw notFound("Expense");
   await withTx(async (tx) => {
     await tx.expense.delete({ where: { id: existing.id } });
+    await reverseCash(tx, existing.businessId, "EXPENSE", existing.id, req.user!.id);
     await logActivity(tx, req, "delete", "expense", existing.id, { amount: existing.amount.toString() });
   });
   res.status(204).end();

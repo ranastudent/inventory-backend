@@ -900,3 +900,422 @@ Daily forecast for one product. Access: **any**.
 - Query: `history?, horizon?`
 - Response: `{ product, history: { date, units }[], days: { date, units, low, high }[] (80% band), level, trend, seasonality, total, daysOfCover, stockoutDate }`
 - Notes: 14-day moving average with a damped trend and Bangladesh weekday seasonality (needs 2+ weeks of sales)
+
+## Phase 5 - Premium: share links, purchase orders, stock count, price lists, loyalty, cashbook, installments, labels, advanced reports
+
+### `GET /api/plans`
+
+Plans now list included features. Access: **public**.
+- Response: `{ id, name, priceBdtPerMonth, limits, features: Feature[] }[]`
+- Notes: Features: shareLinks, stockCount, cashbook, labels (FREE+); purchaseOrders, priceLists, loyalty (incl. coupons), installments, advancedReports (BASIC+); apiAccess (PRO). GET /api/plan also returns `features`
+
+### `POST /api/share/sales/:id`
+
+Public invoice link for a sale (+ WhatsApp share link) [shareLinks]. Access: **any**.
+- Response: `{ token, url (HTML page), jsonUrl, pdfUrl, whatsappUrl (wa.me with the customer's number), message }`
+- Notes: Idempotent: returns the same token until revoked
+
+### `DELETE /api/share/sales/:id`
+
+Revoke an invoice link. Access: **OWNER,MANAGER**.
+- Response: `204`
+
+### `POST /api/share/customers/:id`
+
+Public account-statement link for a customer [shareLinks]. Access: **any**.
+- Response: `{ token, url, jsonUrl, whatsappUrl, message }`
+
+### `DELETE /api/share/customers/:id`
+
+Revoke a statement link. Access: **OWNER,MANAGER**.
+- Response: `204`
+
+### `GET /api/p/invoice/:token`
+
+Shared invoice (JSON). Also /view (mobile HTML page) and /pdf. Access: **public**.
+- Response: `{ business, invoiceNo, date, customer: { name, phone }, items: { name, unit, quantity, unitPrice, total }[], subtotal, discount, couponCode, couponDiscount, pointsRedeemed, pointsDiscount, pointsEarned, vat, total, paid, due, paymentMethod, note }`
+- Notes: Never includes cost or profit. 404 when revoked, the plan lost the feature, or the business is suspended
+
+### `GET /api/p/statement/:token`
+
+Shared customer statement (JSON). Also /view (HTML). Access: **public**.
+- Response: `{ business, customer: { name, phone }, balanceDue, loyaltyPoints, entries: { date, type, refNo, description, debit, credit, balance }[] (last 50) }`
+
+### `GET /api/purchase-orders`
+
+List purchase orders [purchaseOrders]. Access: **OWNER,MANAGER**.
+
+- Query: `status?=DRAFT|APPROVED|SENT|PARTIAL|RECEIVED|CANCELLED, supplierId?, page?=1, pageSize?=20 (max 200)`
+- Response: `{ items: PurchaseOrder & { supplier, _count: { items } }[], total, page, pageSize }`
+
+### `GET /api/purchase-orders/:id`
+
+Purchase order detail. Access: **OWNER,MANAGER**.
+- Response: `PurchaseOrder & { supplier, purchases: { id, invoiceNo, date, total, due }[], items: { productId, product, quantity, unitCost, receivedQty, remainingQty, lineTotal }[] }`
+
+### `POST /api/purchase-orders`
+
+Create a draft (PO-000001). Access: **OWNER,MANAGER**.
+- Body: `{ supplierId?, warehouseId?, expectedDate?, note?, items: { productId, quantity, unitCost? (default: product cost) }[] }`
+- Response: `PurchaseOrder detail`
+
+### `POST /api/purchase-orders/from-reorder`
+
+Draft orders from reorder suggestions, one per supplier. Access: **OWNER,MANAGER**.
+- Body: `{ days?, coverDays?, supplierId?, productIds? }`
+- Response: `{ created: PurchaseOrder detail[] }`
+- Notes: 400 if nothing needs reordering
+
+### `PUT /api/purchase-orders/:id`
+
+Edit a draft (items replace all lines). Access: **OWNER,MANAGER**.
+- Body: `same as POST, all optional`
+- Response: `PurchaseOrder detail`
+
+### `DELETE /api/purchase-orders/:id`
+
+Delete a draft. Access: **OWNER,MANAGER**.
+- Response: `204`
+
+### `POST /api/purchase-orders/:id/approve`
+
+Approve a draft. Access: **OWNER**.
+- Response: `PurchaseOrder detail`
+
+### `POST /api/purchase-orders/:id/send`
+
+Mark as sent; returns the supplier message. Access: **OWNER,MANAGER**.
+- Response: `{ purchaseOrder, message, whatsappUrl, mailto }`
+- Notes: PDF for the supplier: GET /api/purchase-orders/:id/pdf
+
+### `GET /api/purchase-orders/:id/pdf`
+
+Purchase order PDF. Access: **OWNER,MANAGER**.
+- Response: `application/pdf`
+
+### `POST /api/purchase-orders/:id/receive`
+
+Receive goods (partial or full): creates a purchase. Access: **OWNER,MANAGER**.
+- Body: `{ items?: { productId, quantity, unitCost?, batchNo?, expiryDate?, serials? }[] (omit = everything remaining), date?, discount?, paid?, method?, note? }`
+- Response: `{ purchaseOrder, purchase }`
+- Notes: Status becomes PARTIAL or RECEIVED. 400 when receiving more than ordered
+
+### `POST /api/purchase-orders/:id/cancel`
+
+Cancel (not once fully received). Access: **OWNER,MANAGER**.
+- Response: `PurchaseOrder detail`
+
+### `GET /api/stock-counts`
+
+List stock counts [stockCount]. Access: **any**.
+
+- Query: `status?=OPEN|COMPLETED|CANCELLED, page?=1, pageSize?=20 (max 200)`
+- Response: `{ items: StockCount[], total, page, pageSize }`
+
+### `POST /api/stock-counts`
+
+Open a count (CNT-000001) for a warehouse. Access: **OWNER,MANAGER**.
+- Body: `{ warehouseId?, categoryId?, productIds?, note? }`
+- Response: `StockCount detail`
+- Notes: One open count per warehouse
+
+### `GET /api/stock-counts/:id`
+
+Count with variance. Access: **any**.
+- Response: `StockCount & { warehouse, items: { productId, product, currentQty, expectedQty, countedQty, difference, valueDifference, countedAt }[], summary: { totalProducts, counted, remaining, withDifference, shortValue, excessValue, netValue } }`
+- Notes: expectedQty is the warehouse stock when the product was first counted, so sales during the count are not differences
+
+### `POST /api/stock-counts/:id/scan`
+
+Scan to count (mobile). Access: **any**.
+- Body: `{ barcode | productId, quantity?=1, mode?=add|set }`
+- Response: `{ product, countedQty, expectedQty }`
+
+### `PUT /api/stock-counts/:id/items`
+
+Set counted quantities. Access: **any**.
+- Body: `{ items: { productId, countedQty }[] }`
+- Response: `StockCount detail`
+
+### `DELETE /api/stock-counts/:id/items/:productId`
+
+Clear one counted value. Access: **any**.
+- Response: `204`
+
+### `POST /api/stock-counts/:id/complete`
+
+Finish; apply differences as adjustments. Access: **OWNER,MANAGER**.
+- Body: `{ apply?=true, note? }`
+- Response: `StockCount detail & { adjusted: { productId, name, quantity }[], skipped: { productId, name, difference, reason }[] }`
+- Notes: Serial-tracked products are skipped (adjust them with serial numbers)
+
+### `POST /api/stock-counts/:id/cancel`
+
+Cancel an open count. Access: **OWNER,MANAGER**.
+- Response: `204`
+
+### `GET /api/price-lists`
+
+Price lists [priceLists]. Access: **any**.
+- Response: `PriceList & { _count: { items, customers } }[]`
+
+### `GET /api/price-lists/:id`
+
+Price list with entries. Access: **any**.
+- Response: `PriceList & { items: { productId, product, minQty, price }[] }`
+
+### `POST /api/price-lists`
+
+Create (e.g. Wholesale, Dealer). Access: **OWNER,MANAGER**.
+- Body: `{ name, note?, items?: { productId, minQty?=1, price }[] }`
+- Response: `PriceList detail`
+- Notes: Quantity breaks: the entry with the highest minQty not above the quantity applies
+
+### `PUT /api/price-lists/:id`
+
+Rename / activate. Access: **OWNER,MANAGER**.
+- Body: `{ name?, note?, active? }`
+- Response: `PriceList detail`
+
+### `PUT /api/price-lists/:id/items`
+
+Replace all entries. Access: **OWNER,MANAGER**.
+- Body: `{ items: { productId, minQty?, price }[] }`
+- Response: `PriceList detail`
+
+### `PUT /api/price-lists/:id/customers`
+
+Assign customers. Access: **OWNER,MANAGER**.
+- Body: `{ customerIds }`
+- Response: `{ assigned }`
+- Notes: Customers also accept priceListId on POST/PUT /api/customers (owner/manager)
+
+### `DELETE /api/price-lists/:id`
+
+Delete. Access: **OWNER,MANAGER**.
+- Response: `204`
+
+### `POST /api/price-lists/quote`
+
+Price a cart for a customer before selling. Access: **any**.
+- Body: `{ customerId? | priceListId?, items: { productId, quantity }[] }`
+- Response: `{ priceList, items: { productId, name, quantity, regularPrice, unitPrice, fromList, total }[] }`
+
+### `POST /api/sales`
+
+Sales gain price lists, coupons and loyalty. Access: **any**.
+- Body: `Phase 1-3 body + { couponCode?, redeemPoints? }`
+- Response: `Sale & { couponCode, couponDiscount, pointsRedeemed, pointsDiscount, pointsEarned }`
+- Notes: Without unitPrice, the customer's price list price applies. discount = manual + coupon + points. Points are earned on total excluding VAT; returns take back earned points. Every sale, payment, purchase, expense and return also writes a cashbook entry
+
+### `GET /api/coupons`
+
+Coupons [loyalty]. Access: **any**.
+
+- Query: `status?=active|inactive|scheduled|expired|used_up, page?=1, pageSize?=20 (max 200)`
+- Response: `{ items: Coupon & { status }[], total, page, pageSize }`
+
+### `POST /api/coupons`
+
+Create a coupon (code is upper-cased). Access: **OWNER,MANAGER**.
+- Body: `{ code, description?, type: PERCENT|FIXED, value, minAmount?, maxDiscount?, startsAt?, endsAt?, usageLimit?, active? }`
+- Response: `Coupon & { status }`
+
+### `PUT /api/coupons/:id`
+
+Update a coupon. Access: **OWNER,MANAGER**.
+- Body: `any POST field`
+- Response: `Coupon & { status }`
+
+### `DELETE /api/coupons/:id`
+
+Delete a coupon. Access: **OWNER,MANAGER**.
+- Response: `204`
+
+### `POST /api/coupons/validate`
+
+Check a code at the till. Access: **any**.
+- Body: `{ code, amount }`
+- Response: `{ valid, code, type, value, discount, payable }`
+- Notes: 400 with the reason when it cannot be used
+
+### `GET /api/loyalty/settings`
+
+Loyalty settings [loyalty]. Access: **any**.
+- Response: `{ loyaltyEnabled, loyaltyEarnPer, loyaltyPointValue, loyaltyMinRedeem, example }`
+
+### `PUT /api/loyalty/settings`
+
+Update loyalty settings. Access: **OWNER**.
+- Body: `{ loyaltyEnabled?, loyaltyEarnPer? (taka per point), loyaltyPointValue? (taka per point), loyaltyMinRedeem? }`
+- Response: `settings`
+
+### `GET /api/loyalty/customers/:id`
+
+Customer points and history. Access: **any**.
+
+- Query: `page?=1, pageSize?=20 (max 200)`
+- Response: `{ customer: { id, name, phone, loyaltyPoints }, pointsValue, items: LoyaltyTransaction (EARN|REDEEM|RETURN|ADJUST)[], total, page, pageSize }`
+
+### `POST /api/loyalty/customers/:id/adjust`
+
+Add or remove points. Access: **OWNER**.
+- Body: `{ points (non-zero integer), note? }`
+- Response: `{ id, name, loyaltyPoints }`
+
+### `GET /api/loyalty/preview`
+
+Points a bill would earn. Access: **any**.
+
+- Query: `amount`
+- Response: `{ amount, points }`
+
+### `GET /api/cashbook/accounts`
+
+Money accounts and balances [cashbook]. Access: **any**.
+- Response: `{ items: Account { id, name, type: CASH|BKASH|NAGAD|CARD|BANK, isDefault, openingBalance, balance, active }[], total }`
+- Notes: A default account per payment method is created on first use
+
+### `POST /api/cashbook/accounts`
+
+Add an account (e.g. a second bank). Access: **OWNER**.
+- Body: `{ name, type, openingBalance?, isDefault? }`
+- Response: `Account`
+
+### `PUT /api/cashbook/accounts/:id`
+
+Rename / deactivate / make default / set opening balance. Access: **OWNER**.
+- Body: `{ name?, active?, isDefault?: true, openingBalance? (money held before the cashbook started; shifts the balance) }`
+- Response: `Account`
+
+### `GET /api/cashbook/entries`
+
+Cashbook entries. Access: **OWNER,MANAGER**.
+
+- Query: `accountId?, from?, to?, refType? (SALE|PAYMENT|PURCHASE|EXPENSE|SALE_RETURN|PURCHASE_RETURN|MANUAL|TRANSFER|DAY_CLOSE), direction?=IN|OUT, page?=1, pageSize?=20 (max 200)`
+- Response: `{ items: CashEntry & { account }[], total, page, pageSize, totalIn, totalOut, net, opening, closing (opening/closing only with accountId) }`
+
+### `POST /api/cashbook/entries`
+
+Manual entry (capital in, owner withdrawal...). Access: **OWNER,MANAGER**.
+- Body: `{ accountId, direction: IN|OUT, amount, note, date? }`
+- Response: `CashEntry`
+
+### `POST /api/cashbook/transfer`
+
+Move money between accounts (e.g. bKash → Bank). Access: **OWNER,MANAGER**.
+- Body: `{ fromAccountId, toAccountId, amount, note?, date? }`
+- Response: `{ from, to, amount }`
+
+### `GET /api/cashbook/day-close`
+
+End-of-day figures for an account (default Cash, today). Access: **any**.
+
+- Query: `accountId?, date?=YYYY-MM-DD`
+- Response: `{ account, date, opening, expected, breakdown: { refType, direction, count, amount }[], closed: DayClose | null }`
+
+### `POST /api/cashbook/day-close`
+
+Close the day with the counted cash. Access: **any**.
+- Body: `{ accountId?, date?, counted, note?, adjust?=true }`
+- Response: `DayClose & { status: matched|short|over }`
+- Notes: With adjust, the difference is booked (DAY_CLOSE entry) so the book matches the drawer. 409 if already closed
+
+### `GET /api/cashbook/day-closes`
+
+Past day closings. Access: **OWNER,MANAGER**.
+
+- Query: `accountId?, page?=1, pageSize?=20 (max 200)`
+- Response: `{ items: DayClose & { account }[], total, page, pageSize }`
+
+### `POST /api/installments`
+
+Split a customer's due into installments [installments]. Access: **OWNER,MANAGER**.
+- Body: `{ customerId, saleId?, totalAmount? (default: sale due or customer due), count (2-60), frequency?=MONTHLY|WEEKLY|BIWEEKLY|DAILY, startDate?, note? }`
+- Response: `InstallmentPlan view`
+- Notes: Cannot exceed the due not already in another active plan
+
+### `GET /api/installments`
+
+Installment plans. Access: **any**.
+
+- Query: `status?=ACTIVE|COMPLETED|CANCELLED, customerId?, page?=1, pageSize?=20 (max 200)`
+- Response: `{ items: InstallmentPlan & { customer, installments: { seq, dueDate, amount, paidAmount, status: PENDING|PARTIAL|PAID, overdue, remaining }[], paidAmount, remainingAmount, nextDue, overdueCount, overdueAmount }[], total, page, pageSize }`
+
+### `GET /api/installments/due`
+
+Overdue and due-soon installments. Access: **any**.
+
+- Query: `days?=7`
+- Response: `{ items: { installmentId, planId, customer, seq, dueDate, remaining, overdue, daysLate }[], overdueTotal }`
+
+### `GET /api/installments/:id`
+
+Plan detail. Access: **any**.
+- Response: `InstallmentPlan view`
+
+### `POST /api/installments/:id/pay`
+
+Take an installment payment. Access: **any**.
+- Body: `{ amount, method?, note?, date? }`
+- Response: `{ payment, allocated: { installmentId, seq, amount }[], unallocated, plan }`
+- Notes: Customer payments through POST /api/payments are also applied to the earliest unpaid installments
+
+### `POST /api/installments/:id/cancel`
+
+Cancel a plan (the due stays). Access: **OWNER,MANAGER**.
+- Response: `InstallmentPlan view`
+
+### `GET /api/labels/layouts`
+
+Label sheet layouts [labels]. Access: **any**.
+- Response: `{ id, description, perPage, widthMm, heightMm }[]`
+
+### `POST /api/labels`
+
+Barcode label PDF (Code 128). Access: **any**.
+- Body: `{ items: { productId, copies?=1 }[], layout?=a4-3x8|a4-4x10|a4-5x13|roll-50x30|roll-38x25, showName?=true, showPrice?=true, showBusiness?=false, skip?=0 }`
+- Response: `application/pdf (header X-Label-Count)`
+- Notes: Uses the product barcode, or the SKU when it has none. `skip` reuses a partly used sheet
+
+### `GET /api/reports/hourly`
+
+Sales by hour and weekday [advancedReports]. Access: **OWNER,MANAGER**.
+
+- Query: `from?, to?`
+- Response: `{ hours: { hour, sales, revenue, profit }[24], heatmap: { day, hours: number[24], revenue }[7], busiestHours, bestDay }`
+
+### `GET /api/reports/staff`
+
+Sales and commission per staff member. Access: **OWNER,MANAGER**.
+
+- Query: `from?, to?`
+- Response: `{ items: { user, sales, revenue, returns, netRevenue, discountGiven, dueGiven, averageSale, profit, commissionPercent, commission }[], totalCommission }`
+- Notes: Commission = % of sales excluding VAT, after returns. Set the rate with PATCH /api/users/:id { commissionPercent }
+
+### `GET /api/reports/margins`
+
+Profit margin per product. Access: **OWNER,MANAGER**.
+
+- Query: `from?, to?, categoryId?, sort?=profit|margin|revenue|lowMargin`
+- Response: `{ items: { product, quantitySold, revenue, cost, profit, marginPercent, currentMarginPercent, currentMarkupPercent }[], totals, lossMaking }`
+
+### `GET /api/reports/abc`
+
+ABC analysis. Access: **OWNER,MANAGER**.
+
+- Query: `from?, to? (default 90 days), by?=revenue|profit, a?=80, b?=15`
+- Response: `{ by, thresholds, summary: { class, products, productSharePercent, value, stockValue }[], items: { product, quantitySold, revenue, profit, stockValue, class, sharePercent, cumulativePercent }[], advice }`
+
+### `GET /api/reports/vat`
+
+VAT collected and refunded. Access: **OWNER,MANAGER**.
+
+- Query: `from?, to?`
+- Response: `{ currentVatPercent, months: { month, sales, grossSales, taxableValue, vatCollected, vatRefunded, netVat }[], totals, split: { withVat, withoutVat } }`
+
+### `PATCH /api/users/:id`
+
+Users gain commissionPercent. Access: **OWNER**.
+- Body: `Phase 1 fields + { commissionPercent? (0-100) }`
+- Response: `User`

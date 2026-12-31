@@ -1,4 +1,4 @@
-import { Router } from "express";
+import { Router, type Request } from "express";
 import { z } from "zod";
 import { Prisma } from "@prisma/client";
 import { prisma } from "../lib/prisma";
@@ -241,46 +241,16 @@ productsRouter.post("/:id/adjust", requireRole("OWNER", "MANAGER"), async (req, 
   const existing = await prisma.product.findFirst({ where: { id: String(req.params.id), businessId } });
   if (!existing) throw notFound("Product");
   const result = await withTx(async (tx) => {
-    const warehouseId = await resolveWarehouse(tx, businessId, data.warehouseId);
-    let batchId: string | null = null;
-    if (data.quantity.greaterThan(0)) {
-      if (data.batchId) throw badRequest("batchId is only for negative adjustments; use batchNo/expiryDate to add a batch");
-      ({ batchId } = await receiveTracked(tx, {
-        businessId,
-        product: existing,
-        quantity: data.quantity,
-        warehouseId,
-        batchNo: data.batchNo,
-        expiryDate: data.expiryDate ?? null,
-        unitCost: existing.costPrice,
-        serials: data.serials,
-        defaultBatchNo: "ADJ"
-      }));
-    } else {
-      const out = data.quantity.neg();
-      await ensureStockRows(tx, businessId, existing.id);
-      if (existing.trackBatch || data.batchId) {
-        const allocs = await allocateBatches(tx, { businessId, product: existing, quantity: out, warehouseId, batchId: data.batchId, allowExpired: true });
-        if (allocs.length === 1) batchId = allocs[0].batchId;
-      }
-      await issueSerials(tx, { businessId, product: existing, quantity: out, serials: data.serials, warehouseId, to: "DEFECTIVE" });
-    }
-    const movement = await moveStock(tx, {
-      businessId,
-      productId: existing.id,
-      warehouseId,
-      batchId,
-      delta: data.quantity,
-      type: "ADJUSTMENT",
-      unitCost: existing.costPrice,
-      note: data.note ?? null,
-      userId: req.user!.id
+    const movement = await applyAdjustment(tx, req, {
+      product: existing,
+      quantity: data.quantity,
+      warehouseId: data.warehouseId,
+      batchId: data.batchId,
+      batchNo: data.batchNo,
+      expiryDate: data.expiryDate,
+      serials: data.serials,
+      note: data.note
     });
-    await logActivity(tx, req, "adjust_stock", "product", existing.id, {
-      quantity: data.quantity.toString(),
-      note: data.note ?? null
-    });
-    await detectAnomalies(tx, req, { kind: "adjust", entityId: existing.id, label: existing.name, quantity: data.quantity, unitCost: existing.costPrice });
     const product = await tx.product.findUniqueOrThrow({ where: { id: existing.id } });
     return { product: withLowStock(product), movement };
   });
@@ -385,3 +355,70 @@ productsRouter.post("/:id/variants", requireRole("OWNER", "MANAGER"), async (req
   });
   res.status(201).json(withLowStock(variant));
 });
+
+type AdjustProduct = Prisma.ProductGetPayload<object>;
+
+/** Stock adjustment core (shared with stock counts): batches/serials, movement, activity log and anomaly check. */
+export async function applyAdjustment(
+  tx: Prisma.TransactionClient,
+  req: Request,
+  a: {
+    product: AdjustProduct;
+    quantity: Prisma.Decimal;
+    warehouseId?: string | null;
+    batchId?: string | null;
+    batchNo?: string | null;
+    expiryDate?: Date | null;
+    serials?: string[];
+    note?: string | null;
+    refType?: string;
+    refId?: string;
+    defaultBatchNo?: string;
+  }
+) {
+  const businessId = bid(req);
+  const existing = a.product;
+  const warehouseId = await resolveWarehouse(tx, businessId, a.warehouseId);
+  let batchId: string | null = null;
+  if (a.quantity.greaterThan(0)) {
+    if (a.batchId) throw badRequest("batchId is only for negative adjustments; use batchNo/expiryDate to add a batch");
+    ({ batchId } = await receiveTracked(tx, {
+      businessId,
+      product: existing,
+      quantity: a.quantity,
+      warehouseId,
+      batchNo: a.batchNo,
+      expiryDate: a.expiryDate ?? null,
+      unitCost: existing.costPrice,
+      serials: a.serials,
+      defaultBatchNo: a.defaultBatchNo ?? "ADJ"
+    }));
+  } else {
+    const out = a.quantity.neg();
+    await ensureStockRows(tx, businessId, existing.id);
+    if (existing.trackBatch || a.batchId) {
+      const allocs = await allocateBatches(tx, { businessId, product: existing, quantity: out, warehouseId, batchId: a.batchId, allowExpired: true });
+      if (allocs.length === 1) batchId = allocs[0].batchId;
+    }
+    await issueSerials(tx, { businessId, product: existing, quantity: out, serials: a.serials, warehouseId, to: "DEFECTIVE" });
+  }
+  const movement = await moveStock(tx, {
+    businessId,
+    productId: existing.id,
+    warehouseId,
+    batchId,
+    delta: a.quantity,
+    type: "ADJUSTMENT",
+    unitCost: existing.costPrice,
+    note: a.note ?? null,
+    userId: req.user!.id,
+    refType: a.refType,
+    refId: a.refId
+  });
+  await logActivity(tx, req, "adjust_stock", "product", existing.id, {
+    quantity: a.quantity.toString(),
+    note: a.note ?? null
+  });
+  await detectAnomalies(tx, req, { kind: "adjust", entityId: existing.id, label: existing.name, quantity: a.quantity, unitCost: existing.costPrice });
+  return movement;
+}

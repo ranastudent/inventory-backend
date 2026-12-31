@@ -12,6 +12,7 @@ import { allocateBatches, issueSerials, restoreSaleBatches, returnSerials } from
 import { nextNumber } from "../lib/sequence";
 import { dec, minDec, money, qty, sum } from "../lib/decimal";
 import { parseRange } from "../lib/time";
+import { recordCash } from "../services/cashbook";
 
 const itemsSchema = z
   .array(
@@ -180,6 +181,17 @@ saleReturnsRouter.post("/", async (req, res) => {
         userId: req.user!.id
       });
     }
+    await recordCash(tx, { businessId, method: data.refundMethod ?? "CASH", amount: refunded, direction: "OUT", refType: "SALE_RETURN", refId: created.id, note: returnNo, userId: req.user!.id });
+    // Take back the loyalty points earned on the returned part (never below zero)
+    if (sale.customerId && sale.pointsEarned > 0 && sale.total.greaterThan(0)) {
+      const share = Math.floor((sale.pointsEarned * Number(amount)) / Number(sale.total));
+      const c = await tx.customer.findUniqueOrThrow({ where: { id: sale.customerId }, select: { loyaltyPoints: true } });
+      const take = Math.min(share, c.loyaltyPoints);
+      if (take > 0) {
+        await tx.customer.update({ where: { id: sale.customerId }, data: { loyaltyPoints: { decrement: take } } });
+        await tx.loyaltyTransaction.create({ data: { businessId, customerId: sale.customerId, saleId: sale.id, type: "RETURN", points: -take, note: returnNo } });
+      }
+    }
     await logActivity(tx, req, "create", "sale_return", created.id, { returnNo, invoiceNo: sale.invoiceNo, amount: amount.toString() });
     return tx.saleReturn.findUniqueOrThrow({ where: { id: created.id }, include: saleReturnInclude });
   });
@@ -284,6 +296,7 @@ purchaseReturnsRouter.post("/", async (req, res) => {
         userId: req.user!.id
       });
     }
+    await recordCash(tx, { businessId, method: "CASH", amount: amount.sub(dueAdjusted), direction: "IN", refType: "PURCHASE_RETURN", refId: created.id, note: returnNo, userId: req.user!.id });
     await logActivity(tx, req, "create", "purchase_return", created.id, { returnNo, invoiceNo: purchase.invoiceNo, amount: amount.toString() });
     return tx.purchaseReturn.findUniqueOrThrow({ where: { id: created.id }, include: purchaseReturnInclude });
   });

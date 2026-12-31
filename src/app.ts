@@ -12,6 +12,7 @@ import { cronRouter } from "./routes/cron";
 import { publicPlansRouter } from "./routes/plan";
 import { adminRouter } from "./routes/admin";
 import { publicChatRouter, webhooksRouter } from "./routes/chatbot";
+import { publicShareRouter } from "./routes/share";
 
 export function createApp() {
   const app = express();
@@ -60,6 +61,7 @@ export function createApp() {
   app.use("/api/admin", adminRouter);
   app.use("/api/webhooks", webhooksRouter);
   app.use("/api/public", publicChatRouter);
+  app.use("/api/p", publicShareRouter);
   app.use("/api/auth", authRouter);
   app.use("/api", apiRouter);
 

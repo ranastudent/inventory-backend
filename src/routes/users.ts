@@ -11,7 +11,7 @@ import { assertWithinLimit } from "../services/plans";
 export const usersRouter = Router();
 usersRouter.use(requireRole("OWNER"));
 
-const select = { id: true, name: true, email: true, role: true, active: true, createdAt: true } as const;
+const select = { id: true, name: true, email: true, role: true, active: true, commissionPercent: true, createdAt: true } as const;
 
 usersRouter.get("/", async (req, res) => {
   res.json(await prisma.user.findMany({ where: { businessId: bid(req) }, orderBy: { createdAt: "asc" }, select }));
@@ -43,7 +43,8 @@ const updateSchema = z.object({
   name: z.string().trim().min(2).max(80).optional(),
   role: z.enum(["MANAGER", "STAFF"]).optional(),
   active: z.boolean().optional(),
-  password: z.string().min(8).max(100).optional()
+  password: z.string().min(8).max(100).optional(),
+  commissionPercent: z.coerce.number().min(0).max(100).optional()
 });
 
 usersRouter.patch("/:id", async (req, res) => {
@@ -58,6 +59,7 @@ usersRouter.patch("/:id", async (req, res) => {
         name: data.name,
         role: data.role,
         active: data.active,
+        commissionPercent: data.commissionPercent,
         passwordHash: data.password ? await bcrypt.hash(data.password, 10) : undefined
       },
       select

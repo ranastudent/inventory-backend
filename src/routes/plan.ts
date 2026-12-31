@@ -28,6 +28,7 @@ planRouter.get("/", async (req, res) => {
     planExpiresAt: b.planExpiresAt,
     expired: eff !== b.plan,
     limits: { ...PLANS[eff].limits, aiPerDay: aiLimit },
+    features: PLANS[eff].features,
     usage: { ...usage, aiToday: ai?.count ?? 0 },
     upgradeContact: process.env.UPGRADE_CONTACT ?? null
   });

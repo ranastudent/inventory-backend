@@ -41,18 +41,29 @@ function bengaliFont(): string | null {
   return bengaliFontPath;
 }
 
-function createDoc() {
-  const doc = new PDFDocument({ size: "A4", margin: 40, bufferPages: true });
+export function createDoc(opts: PDFKit.PDFDocumentOptions = {}) {
+  const doc = new PDFDocument({ size: "A4", margin: 40, bufferPages: true, ...opts });
   const bn = bengaliFont();
   if (bn) doc.registerFont("bn", bn);
   return doc;
 }
 
 /** Picks a font that can render the text */
-function font(doc: PDFKit.PDFDocument, text: string, bold = false) {
+export function font(doc: PDFKit.PDFDocument, text: string, bold = false) {
   if (BENGALI.test(text) && bengaliFont()) doc.font("bn");
   else doc.font(bold ? "Helvetica-Bold" : "Helvetica");
   return doc;
+}
+
+/** Ends the document and returns its bytes, without page footers */
+export function toBuffer(doc: PDFKit.PDFDocument): Promise<Buffer> {
+  return new Promise((resolve, reject) => {
+    const chunks: Buffer[] = [];
+    doc.on("data", (c: Buffer) => chunks.push(c));
+    doc.on("end", () => resolve(Buffer.concat(chunks)));
+    doc.on("error", reject);
+    doc.end();
+  });
 }
 
 function finish(doc: PDFKit.PDFDocument): Promise<Buffer> {
@@ -129,7 +140,7 @@ export async function reportPdf(opts: { title: string; business: string; subtitl
 }
 
 export interface InvoiceData {
-  kind: "INVOICE" | "PURCHASE" | "SALE RETURN" | "PURCHASE RETURN";
+  kind: "INVOICE" | "PURCHASE" | "SALE RETURN" | "PURCHASE RETURN" | "PURCHASE ORDER";
   number: string;
   date: Date;
   business: { name: string; address?: string | null; phone?: string | null; invoiceFooter?: string | null };

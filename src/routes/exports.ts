@@ -1,5 +1,6 @@
 import { Router, type Response } from "express";
 import { z } from "zod";
+import type { Prisma } from "@prisma/client";
 import { prisma } from "../lib/prisma";
 import { HttpError, notFound } from "../lib/errors";
 import { bid, requireRole } from "../middleware/auth";
@@ -156,6 +157,32 @@ exportsRouter.get("/reports/:name", requireRole("OWNER", "MANAGER"), async (req,
 
 const money = (v: unknown) => `Tk ${String(v)}`;
 
+type SaleForPdf = Prisma.SaleGetPayload<{ include: { customer: true; items: { include: { product: true } }; business: true } }>;
+
+/** Customer-facing invoice PDF (also served by public share links) */
+export function saleInvoicePdf(s: SaleForPdf) {
+  const items = s.items.map((i) => ({ name: i.product.name, quantity: String(i.quantity), unit: i.product.unit, price: String(i.unitPrice), total: String(i.total) }));
+  const totals: [string, string][] = [["Subtotal", money(s.subtotal)]];
+  if (!s.couponDiscount.isZero()) totals.push([`Coupon ${s.couponCode ?? ""}`.trim(), money(s.couponDiscount)]);
+  if (!s.pointsDiscount.isZero()) totals.push([`Points (${s.pointsRedeemed})`, money(s.pointsDiscount)]);
+  const other = s.discount.sub(s.couponDiscount).sub(s.pointsDiscount);
+  if (!other.isZero()) totals.push(["Discount", money(other)]);
+  if (!s.vat.isZero()) totals.push(["VAT", money(s.vat)]);
+  totals.push(["Total", money(s.total)], ["Paid", money(s.paid)]);
+  if (!s.due.isZero()) totals.push(["Due", money(s.due)]);
+  if (s.pointsEarned) totals.push(["Points earned", String(s.pointsEarned)]);
+  return invoicePdf({
+    kind: "INVOICE",
+    number: s.invoiceNo,
+    date: s.date,
+    business: s.business,
+    party: s.customer ? { label: "Customer", name: s.customer.name, phone: s.customer.phone, address: s.customer.address } : null,
+    items,
+    totals,
+    note: s.note
+  });
+}
+
 exportsRouter.get("/sales/:id", async (req, res) => {
   const { format } = formatQuery.extend({ format: z.enum(["csv", "pdf"]).default("pdf") }).parse(req.query);
   const businessId = bid(req);
@@ -168,22 +195,7 @@ exportsRouter.get("/sales/:id", async (req, res) => {
   if (format === "csv") {
     return send(res, s.invoiceNo, "csv", toCsv([{ key: "name", label: "Item" }, { key: "quantity", label: "Qty" }, { key: "unit", label: "Unit" }, { key: "price", label: "Price" }, { key: "total", label: "Total" }], items));
   }
-  const totals: [string, string][] = [["Subtotal", money(s.subtotal)]];
-  if (!s.discount.isZero()) totals.push(["Discount", money(s.discount)]);
-  if (!s.vat.isZero()) totals.push(["VAT", money(s.vat)]);
-  totals.push(["Total", money(s.total)], ["Paid", money(s.paid)]);
-  if (!s.due.isZero()) totals.push(["Due", money(s.due)]);
-  const pdf = await invoicePdf({
-    kind: "INVOICE",
-    number: s.invoiceNo,
-    date: s.date,
-    business: s.business,
-    party: s.customer ? { label: "Customer", name: s.customer.name, phone: s.customer.phone, address: s.customer.address } : null,
-    items,
-    totals,
-    note: s.note
-  });
-  send(res, s.invoiceNo, "pdf", pdf);
+  send(res, s.invoiceNo, "pdf", await saleInvoicePdf(s));
 });
 
 exportsRouter.get("/purchases/:id", requireRole("OWNER", "MANAGER"), async (req, res) => {
