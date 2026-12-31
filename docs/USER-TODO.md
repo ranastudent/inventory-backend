@@ -18,9 +18,9 @@ Notifications are written to the server log by default (`NOTIFIER=log`). To send
 - [ ] On Render set `NOTIFIER=resend`, `RESEND_API_KEY=<key>`, `NOTIFY_FROM_EMAIL=<verified sender>`.
 
 ## AI features (Phase 2+)
-AI endpoints (`/api/ai/*`) return 503 until a key is configured; everything else works without it. The Gemini adapter was tested against recorded answer formats, not the live Gemini service: try one chat and one memo photo after adding the key.
+AI endpoints (`/api/ai/*`) return 503 until a key is configured; everything else works without it. `GEMINI_API_KEY` is set on Render (31 Dec 2026) and was checked live: chat with tools in Bangla and English, the daily summary and memo photo scanning all work. A memo photo takes about a minute on the free tier.
 Set **one** of the two keys:
-- [ ] **Free: Google Gemini.** At https://aistudio.google.com sign in with a Google account → **Get API key** → **Create API key**. Render → `stocksathi-api` → Environment: set `GEMINI_API_KEY`.
+- [x] **Free: Google Gemini.** At https://aistudio.google.com sign in with a Google account → **Get API key** → **Create API key**. Render → `stocksathi-api` → Environment: set `GEMINI_API_KEY`.
   - Free-tier limits are per model and per day (check them in AI Studio → Rate limits); when they run out, AI answers 503 "free limit used up" until the next day (midnight US Pacific time).
   - On the free tier Google may use the prompts and answers (shop names, product and customer names in AI requests) to improve its products, and people may review them. A paid Gemini project or Claude does not use them that way. Decide whether that is acceptable for your shops.
   - Models default to `gemini-3.5-flash-lite` (chat, summaries) and `gemini-3.6-flash` (memo photos); change them with `GEMINI_MODEL_FAST` / `GEMINI_MODEL_SMART` if Google renames them.
