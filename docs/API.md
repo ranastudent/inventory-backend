@@ -320,3 +320,185 @@ Build and send per-business daily summaries. Access: **cron**.
 Send low stock alerts. Access: **cron**.
 - Response: `{ job, businessesAlerted, results[] }`
 - Notes: Header x-cron-secret
+
+## Phase 2 - Returns, expenses, exports, settings, AI
+
+### `GET /api/products/lookup`
+
+POS barcode scan: exact barcode match, then SKU. Access: **any**.
+
+- Query: `barcode`
+- Response: `Product & { category, lowStock }`
+- Notes: 404 if no active product matches
+
+### `POST /api/sale-returns`
+
+Customer returns goods from a sale. Access: **any**.
+- Body: `{ saleId, items: [{ saleItemId? | productId?, quantity }], refundMethod?: PaymentMethod (not DUE), note? }`
+- Response: `SaleReturn & { sale, customer, items }`
+- Notes: Stock goes back (SALE_RETURN movement). amount = returned qty x price incl. its share of discount/VAT. It first reduces the customer's due (dueAdjusted), the rest is refunded in cash (refunded). Cannot return more than sold minus already returned. returnNo SRET-000001
+
+### `GET /api/sale-returns`
+
+List sale returns. Access: **any**.
+
+- Query: `saleId?, customerId?, from?, to?, page?=1, pageSize?=20 (max 200)`
+- Response: `{ items: SaleReturn[], total, page, pageSize }`
+
+### `GET /api/sale-returns/:id`
+
+Sale return detail. Access: **any**.
+- Response: `SaleReturn & { sale, customer, items }`
+
+### `POST /api/purchase-returns`
+
+Return goods to the supplier. Access: **OWNER,MANAGER**.
+- Body: `{ purchaseId, items: [{ purchaseItemId? | productId?, quantity }], note? }`
+- Response: `PurchaseReturn & { purchase, supplier, items }`
+- Notes: Stock goes out (PURCHASE_RETURN, must be in stock). Reduces supplier due first (dueAdjusted), the rest is cash received back (received). returnNo PRET-000001
+
+### `GET /api/purchase-returns`
+
+List purchase returns. Access: **OWNER,MANAGER**.
+
+- Query: `purchaseId?, supplierId?, from?, to?, page?=1, pageSize?=20 (max 200)`
+- Response: `{ items: PurchaseReturn[], total, page, pageSize }`
+
+### `GET /api/purchase-returns/:id`
+
+Purchase return detail. Access: **OWNER,MANAGER**.
+- Response: `PurchaseReturn`
+
+### `GET /api/expense-categories`
+
+List expense categories. Access: **OWNER,MANAGER**.
+- Response: `ExpenseCategory[]`
+
+### `POST /api/expense-categories`
+
+Create expense category. Access: **OWNER,MANAGER**.
+- Body: `{ name }`
+- Response: `ExpenseCategory`
+
+### `PUT /api/expense-categories/:id`
+
+Rename expense category. Access: **OWNER,MANAGER**.
+- Body: `{ name }`
+- Response: `ExpenseCategory`
+
+### `DELETE /api/expense-categories/:id`
+
+Delete expense category (expenses keep existing, uncategorized). Access: **OWNER,MANAGER**.
+- Response: `204`
+
+### `GET /api/expenses`
+
+List expenses. Access: **OWNER,MANAGER**.
+
+- Query: `from?, to?, categoryId?, page?=1, pageSize?=20 (max 200)`
+- Response: `{ items: (Expense & { category })[], total, page, pageSize, sum }`
+
+### `GET /api/expenses/:id`
+
+Get expense. Access: **OWNER,MANAGER**.
+- Response: `Expense & { category }`
+
+### `POST /api/expenses`
+
+Record an expense (rent, salary, bills...). Access: **OWNER,MANAGER**.
+- Body: `{ amount (>0), categoryId?, date?, method?, note? }`
+- Response: `Expense & { category }`
+
+### `PUT /api/expenses/:id`
+
+Update expense. Access: **OWNER,MANAGER**.
+- Body: `{ amount?, categoryId?, date?, method?, note? }`
+- Response: `Expense`
+
+### `DELETE /api/expenses/:id`
+
+Delete expense. Access: **OWNER,MANAGER**.
+- Response: `204`
+
+### `GET /api/reports/profit-loss`
+
+Profit & loss statement. Access: **OWNER,MANAGER**.
+
+- Query: `from?, to?`
+- Response: `{ from, to, grossSales, returns, discount, vat, revenue, costOfGoodsSold, grossProfit, expenses: { categoryId, category, amount }[], totalExpenses, netProfit }`
+- Notes: revenue = gross sales - returns - VAT. Sales report totals and dashboard profit are also net of returns from Phase 2 (new fields: returnsCount, returnsTotal, netTotal; daily rows: returns, netTotal)
+
+### `GET /api/reports/reorder`
+
+Statistical reorder suggestions (no AI needed). Access: **OWNER,MANAGER**.
+
+- Query: `days?=30 (history), coverDays?=14`
+- Response: `{ method, days, coverDays, count, drafts: { supplierId, supplierName, total, lines: { productId, name, sku, unit, stock, reorderLevel, avgDailySales, stdDailySales, daysOfStockLeft, leadTimeDays, safetyStock, reorderPoint, quantity, unitCost, lineTotal, reason }[] }[] }`
+- Notes: Each draft maps to POST /api/purchases { supplierId, items: lines -> { productId, quantity, unitCost } } after a human approves it
+
+### `GET /api/export/reports/:name`
+
+Download a report as CSV or PDF. Access: **OWNER,MANAGER**.
+
+- Query: `name = sales | stock | top-products | dead-stock | profit-loss | expenses; format=csv|pdf (default csv); from?, to?, days?`
+- Response: `file (text/csv with UTF-8 BOM, or application/pdf)`
+- Notes: Use fetch with the Authorization header and save the blob
+
+### `GET /api/export/sales/:id`
+
+Sale invoice PDF (or CSV of lines). Access: **any**.
+
+- Query: `format=pdf|csv (default pdf)`
+- Response: `file`
+- Notes: Bangla product names render with Noto Sans Bengali
+
+### `GET /api/export/purchases/:id`
+
+Purchase invoice PDF. Access: **OWNER,MANAGER**.
+- Response: `application/pdf`
+
+### `GET /api/settings`
+
+Business settings. Access: **any**.
+- Response: `{ id, name, phone, address, currency, vatPercent, invoiceFooter, language: 'bn'|'en', aiDailyLimit }`
+
+### `PUT /api/settings`
+
+Update business settings. Access: **OWNER**.
+- Body: `{ name?, phone?, address?, vatPercent? (0-100), invoiceFooter?, language?: 'bn'|'en' }`
+- Response: `Settings`
+- Notes: When a sale omits `vat`, VAT = (subtotal - discount) x vatPercent / 100
+
+### `PUT /api/suppliers/:id`
+
+Supplier gains leadTimeDays (days from order to delivery, default 7). Access: **OWNER,MANAGER**.
+- Body: `{ leadTimeDays? } (in addition to the Phase 1 fields; also accepted on POST)`
+- Response: `Supplier`
+
+### `GET /api/ai/status`
+
+AI availability and today's usage. Access: **any**.
+- Response: `{ available, limit, usedToday, models: { fast, smart } }`
+- Notes: All /api/ai/* return 503 { error } when the server has no ANTHROPIC_API_KEY, and 429 when the business's daily AI limit is used up
+
+### `POST /api/ai/chat`
+
+Business assistant (Bangla or English), answers from live data via read-only tools. Access: **any**.
+- Body: `{ message, history?: { role: 'user'|'assistant', content }[] (max 20) }`
+- Response: `{ reply, toolsUsed: { name, input }[], model }`
+- Notes: Never invents numbers; STAFF gets no cost/profit data. Counts 1 against the daily AI limit
+
+### `GET /api/ai/daily-summary`
+
+Today's numbers plus an AI-written summary. Access: **OWNER,MANAGER**.
+
+- Query: `lang?=bn|en (default: settings.language)`
+- Response: `{ date, language, data: DailySummary, summary, model }`
+
+### `GET /api/ai/reorder-suggestions`
+
+Reorder suggestions (statistical) with an AI explanation. Access: **OWNER,MANAGER**.
+
+- Query: `days?, coverDays?, lang?`
+- Response: `/api/reports/reorder response & { explanation, model, approval }`
+- Notes: Quantities come from statistics, the AI only explains. Drafts need human approval

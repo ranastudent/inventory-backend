@@ -16,3 +16,10 @@ Render cron jobs are not free, so the schedule runs on GitHub Actions instead (`
 Notifications are written to the server log by default (`NOTIFIER=log`). To send real e-mail:
 - [ ] Create a free [Resend](https://resend.com) account and verify a sender domain/address.
 - [ ] On Render set `NOTIFIER=resend`, `RESEND_API_KEY=<key>`, `NOTIFY_FROM_EMAIL=<verified sender>`.
+
+## AI features (Phase 2+)
+AI endpoints (`/api/ai/*`) return 503 until a key is configured; everything else works without it.
+- [ ] Create an API key at https://platform.claude.com (Settings → API keys) and add billing credit.
+- [ ] Render → `stocksathi-api` → Environment: set `ANTHROPIC_API_KEY`. (`AI_MODEL_FAST=claude-haiku-5-5` and `AI_MODEL_SMART=claude-sonnet-5-5` are already set.)
+- Each business has a daily AI request limit (default 50, column `Business.aiDailyLimit`).
+- Sonnet requests use Anthropic's server-side refusal fallback (`fallbacks: "default"`), so a declined request is retried on a fallback model automatically.

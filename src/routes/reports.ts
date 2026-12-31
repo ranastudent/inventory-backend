@@ -6,6 +6,7 @@ import { badRequest } from "../lib/errors";
 import { bid, requireRole } from "../middleware/auth";
 import { addDays, parseRange } from "../lib/time";
 import { dailySales, salesTotals, stockValue } from "../services/analytics";
+import { reorderSuggestions } from "../services/reorder";
 import { dec } from "../lib/decimal";
 
 export const reportsRouter = Router();
@@ -125,4 +126,46 @@ export async function deadStock(businessId: string, days: number) {
 reportsRouter.get("/dead-stock", async (req, res) => {
   const { days } = z.object({ days: z.coerce.number().int().min(1).max(3650).default(30) }).parse(req.query);
   res.json(await deadStock(bid(req), days));
+});
+
+export async function profitLoss(businessId: string, from: Date, to: Date) {
+  const [sales, expenseRows] = await Promise.all([
+    salesTotals(businessId, from, to),
+    prisma.expense.groupBy({ by: ["categoryId"], where: { businessId, date: { gte: from, lt: to } }, _sum: { amount: true } })
+  ]);
+  const cats = await prisma.expenseCategory.findMany({ where: { businessId, id: { in: expenseRows.map((r) => r.categoryId).filter((x): x is string => !!x) } } });
+  const names = new Map(cats.map((c) => [c.id, c.name]));
+  const expenses = expenseRows
+    .map((r) => ({ categoryId: r.categoryId, category: r.categoryId ? (names.get(r.categoryId) ?? "Unknown") : "Uncategorized", amount: dec(r._sum.amount) }))
+    .sort((a, b) => b.amount.comparedTo(a.amount));
+  const totalExpenses = expenses.reduce((a, e) => a.add(e.amount), dec(0));
+  // Revenue excludes VAT (collected for the government) and is net of customer returns
+  const revenue = sales.netTotal.sub(sales.vat);
+  const grossProfit = sales.profit;
+  return {
+    from,
+    to,
+    grossSales: sales.total,
+    returns: sales.returnsTotal,
+    discount: sales.discount,
+    vat: sales.vat,
+    revenue,
+    costOfGoodsSold: sales.costTotal,
+    grossProfit,
+    expenses,
+    totalExpenses,
+    netProfit: grossProfit.sub(totalExpenses)
+  };
+}
+
+reportsRouter.get("/profit-loss", async (req, res) => {
+  const { from, to } = range(req.query);
+  res.json(await profitLoss(bid(req), from, to));
+});
+
+reportsRouter.get("/reorder", async (req, res) => {
+  const q = z
+    .object({ days: z.coerce.number().int().min(7).max(365).default(30), coverDays: z.coerce.number().int().min(1).max(180).default(14) })
+    .parse(req.query);
+  res.json(await reorderSuggestions(bid(req), q));
 });

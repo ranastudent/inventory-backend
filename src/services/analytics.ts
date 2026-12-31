@@ -3,16 +3,40 @@ import { prisma } from "../lib/prisma";
 import { addDays, bdDateKey, startOfBdDay, startOfBdMonth } from "../lib/time";
 import { dec } from "../lib/decimal";
 
-/** Totals of sales in [from, to). profit = total - vat - costTotal */
-export async function salesTotals(businessId: string, from: Date, to: Date) {
-  const agg = await prisma.sale.aggregate({
+/** Value, VAT share and cost of goods returned by customers in [from, to) */
+export async function saleReturnTotals(businessId: string, from: Date, to: Date) {
+  const agg = await prisma.saleReturn.aggregate({
     where: { businessId, date: { gte: from, lt: to } },
-    _sum: { total: true, vat: true, costTotal: true, due: true, paid: true, discount: true },
+    _sum: { amount: true, vatAmount: true, costTotal: true, refunded: true },
     _count: true
   });
+  return {
+    count: agg._count,
+    amount: dec(agg._sum.amount),
+    vat: dec(agg._sum.vatAmount),
+    costTotal: dec(agg._sum.costTotal),
+    refunded: dec(agg._sum.refunded)
+  };
+}
+
+/**
+ * Totals of sales in [from, to). `total` is gross invoiced; returns are reported separately and
+ * `netTotal` / `profit` are net of returns. profit = (total - vat - cost) - (returns - returnVat - returnCost)
+ */
+export async function salesTotals(businessId: string, from: Date, to: Date) {
+  const [agg, ret] = await Promise.all([
+    prisma.sale.aggregate({
+      where: { businessId, date: { gte: from, lt: to } },
+      _sum: { total: true, vat: true, costTotal: true, due: true, paid: true, discount: true },
+      _count: true
+    }),
+    saleReturnTotals(businessId, from, to)
+  ]);
   const total = dec(agg._sum.total);
   const vat = dec(agg._sum.vat);
   const cost = dec(agg._sum.costTotal);
+  const grossProfit = total.sub(vat).sub(cost);
+  const returnProfit = ret.amount.sub(ret.vat).sub(ret.costTotal);
   return {
     count: agg._count,
     total,
@@ -20,8 +44,11 @@ export async function salesTotals(businessId: string, from: Date, to: Date) {
     discount: dec(agg._sum.discount),
     paid: dec(agg._sum.paid),
     due: dec(agg._sum.due),
-    costTotal: cost,
-    profit: total.sub(vat).sub(cost)
+    costTotal: cost.sub(ret.costTotal),
+    returnsCount: ret.count,
+    returnsTotal: ret.amount,
+    netTotal: total.sub(ret.amount),
+    profit: grossProfit.sub(returnProfit)
   };
 }
 
@@ -56,6 +83,13 @@ export async function dailySales(businessId: string, from: Date, to: Date) {
     FROM "Sale"
     WHERE "businessId" = ${businessId} AND "date" >= ${from} AND "date" < ${to}
     GROUP BY 1 ORDER BY 1`;
+  const retRows = await prisma.$queryRaw<{ day: string; amount: Prisma.Decimal; vat: Prisma.Decimal; cost: Prisma.Decimal }[]>`
+    SELECT to_char(("date" AT TIME ZONE 'UTC') + interval '6 hours', 'YYYY-MM-DD') AS day,
+           SUM("amount") AS amount, SUM("vatAmount") AS vat, SUM("costTotal") AS cost
+    FROM "SaleReturn"
+    WHERE "businessId" = ${businessId} AND "date" >= ${from} AND "date" < ${to}
+    GROUP BY 1`;
+  const retByDay = new Map(retRows.map((r) => [r.day, r]));
   const byDay = new Map(rows.map((r) => [r.day, r]));
   const out = [];
   for (let d = startOfBdDay(from); d < to; d = addDays(d, 1)) {
@@ -64,14 +98,19 @@ export async function dailySales(businessId: string, from: Date, to: Date) {
     const total = dec(r?.total ?? 0);
     const vat = dec(r?.vat ?? 0);
     const cost = dec(r?.cost ?? 0);
+    const rr = retByDay.get(key);
+    const returns = dec(rr?.amount ?? 0);
+    const returnProfit = returns.sub(dec(rr?.vat ?? 0)).sub(dec(rr?.cost ?? 0));
     out.push({
       date: key,
       count: Number(r?.count ?? 0),
       total,
       vat,
       due: dec(r?.due ?? 0),
-      costTotal: cost,
-      profit: total.sub(vat).sub(cost)
+      returns,
+      netTotal: total.sub(returns),
+      costTotal: cost.sub(dec(rr?.cost ?? 0)),
+      profit: total.sub(vat).sub(cost).sub(returnProfit)
     });
   }
   return out;
@@ -99,6 +138,7 @@ export async function dashboard(businessId: string) {
   return {
     todaySales: todaySales.total,
     todaySalesCount: todaySales.count,
+    todayReturns: todaySales.returnsTotal,
     todayProfit: todaySales.profit,
     monthSales: monthSales.total,
     monthSalesCount: monthSales.count,

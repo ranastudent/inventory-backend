@@ -105,7 +105,49 @@ async function phase1() {
   await call("POST", "/api/cron/daily-summary", undefined, [401], false);
 }
 
-const phases: Record<number, () => Promise<void>> = { 1: phase1 };
+async function raw(path: string) {
+  const res = await fetch(BASE + path, { headers: { Authorization: `Bearer ${token}` } });
+  const buf = Buffer.from(await res.arrayBuffer());
+  return { status: res.status, type: res.headers.get("content-type") ?? "", buf };
+}
+
+async function phase2() {
+  const p = ctx.product;
+  const sale = ctx.sale;
+  const lookup = await call("GET", `/api/products/lookup?barcode=${encodeURIComponent(p.barcode)}`);
+  check("barcode lookup", lookup?.id === p.id, lookup);
+  const sr = await call("POST", "/api/sale-returns", { saleId: sale.id, items: [{ productId: p.id, quantity: 1 }] });
+  check("sale return", sr?.returnNo === "SRET-000001", sr);
+  await call("GET", "/api/sale-returns");
+  const purchases = await call("GET", "/api/purchases");
+  const pr = await call("POST", "/api/purchase-returns", { purchaseId: purchases.items[0].id, items: [{ productId: p.id, quantity: 1 }] });
+  check("purchase return", pr?.returnNo === "PRET-000001", pr);
+  const cat = await call("POST", "/api/expense-categories", { name: "Rent" });
+  await call("POST", "/api/expenses", { categoryId: cat.id, amount: 100, note: "smoke" });
+  await call("GET", "/api/expenses");
+  const pl = await call("GET", "/api/reports/profit-loss");
+  check("profit-loss has netProfit", typeof pl?.netProfit === "string", pl);
+  await call("GET", "/api/reports/reorder");
+  const st = await call("PUT", "/api/settings", { vatPercent: 5, invoiceFooter: "ধন্যবাদ", language: "bn" });
+  check("settings saved", st?.vatPercent === "5", st);
+  await call("GET", "/api/settings");
+  for (const [path, type] of [
+    ["/api/export/reports/sales?format=csv", "text/csv"],
+    ["/api/export/reports/stock?format=pdf", "application/pdf"],
+    ["/api/export/reports/profit-loss?format=pdf", "application/pdf"],
+    [`/api/export/sales/${sale.id}`, "application/pdf"],
+    [`/api/export/purchases/${purchases.items[0].id}`, "application/pdf"]
+  ]) {
+    const r = await raw(path);
+    check(`export ${path}`, r.status === 200 && r.type.startsWith(type) && r.buf.length > 50, { status: r.status, type: r.type });
+  }
+  // AI: 503 without key, 200 with key
+  const ai = await fetch(BASE + "/api/ai/status", { headers: { Authorization: `Bearer ${token}` } });
+  check("ai status is 200 or 503", ai.status === 200 || ai.status === 503, ai.status);
+  console.log(`  (AI ${ai.status === 200 ? "configured" : "not configured: 503 as designed"})`);
+}
+
+const phases: Record<number, () => Promise<void>> = { 1: phase1, 2: phase2 };
 
 export function registerPhase(n: number, fn: () => Promise<void>) {
   phases[n] = fn;

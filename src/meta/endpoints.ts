@@ -131,7 +131,77 @@ export const endpoints: Endpoint[] = [
   { method: "GET", path: "/api/activity", phase: 1, access: "OWNER,MANAGER", summary: "Activity log", query: `entity?, userId?, ${page}`, response: list("ActivityLog & { userName }") },
 
   { method: "POST", path: "/api/cron/daily-summary", phase: 1, access: "cron", summary: "Build and send per-business daily summaries", response: "{ job, businesses, results[] }", notes: "Header x-cron-secret: CRON_SECRET" },
-  { method: "POST", path: "/api/cron/low-stock", phase: 1, access: "cron", summary: "Send low stock alerts", response: "{ job, businessesAlerted, results[] }", notes: "Header x-cron-secret" }
+  { method: "POST", path: "/api/cron/low-stock", phase: 1, access: "cron", summary: "Send low stock alerts", response: "{ job, businessesAlerted, results[] }", notes: "Header x-cron-secret" },
+
+  // ---- Phase 2 ----
+  {
+    method: "GET", path: "/api/products/lookup", phase: 2, access: "any", summary: "POS barcode scan: exact barcode match, then SKU", query: "barcode",
+    response: "Product & { category, lowStock }", notes: "404 if no active product matches"
+  },
+  {
+    method: "POST", path: "/api/sale-returns", phase: 2, access: "any", summary: "Customer returns goods from a sale",
+    body: "{ saleId, items: [{ saleItemId? | productId?, quantity }], refundMethod?: PaymentMethod (not DUE), note? }",
+    response: "SaleReturn & { sale, customer, items }",
+    notes: "Stock goes back (SALE_RETURN movement). amount = returned qty x price incl. its share of discount/VAT. It first reduces the customer's due (dueAdjusted), the rest is refunded in cash (refunded). Cannot return more than sold minus already returned. returnNo SRET-000001"
+  },
+  { method: "GET", path: "/api/sale-returns", phase: 2, access: "any", summary: "List sale returns", query: `saleId?, customerId?, from?, to?, ${page}`, response: list("SaleReturn") },
+  { method: "GET", path: "/api/sale-returns/:id", phase: 2, access: "any", summary: "Sale return detail", response: "SaleReturn & { sale, customer, items }" },
+  {
+    method: "POST", path: "/api/purchase-returns", phase: 2, access: "OWNER,MANAGER", summary: "Return goods to the supplier",
+    body: "{ purchaseId, items: [{ purchaseItemId? | productId?, quantity }], note? }", response: "PurchaseReturn & { purchase, supplier, items }",
+    notes: "Stock goes out (PURCHASE_RETURN, must be in stock). Reduces supplier due first (dueAdjusted), the rest is cash received back (received). returnNo PRET-000001"
+  },
+  { method: "GET", path: "/api/purchase-returns", phase: 2, access: "OWNER,MANAGER", summary: "List purchase returns", query: `purchaseId?, supplierId?, from?, to?, ${page}`, response: list("PurchaseReturn") },
+  { method: "GET", path: "/api/purchase-returns/:id", phase: 2, access: "OWNER,MANAGER", summary: "Purchase return detail", response: "PurchaseReturn" },
+
+  { method: "GET", path: "/api/expense-categories", phase: 2, access: "OWNER,MANAGER", summary: "List expense categories", response: "ExpenseCategory[]" },
+  { method: "POST", path: "/api/expense-categories", phase: 2, access: "OWNER,MANAGER", summary: "Create expense category", body: "{ name }", response: "ExpenseCategory" },
+  { method: "PUT", path: "/api/expense-categories/:id", phase: 2, access: "OWNER,MANAGER", summary: "Rename expense category", body: "{ name }", response: "ExpenseCategory" },
+  { method: "DELETE", path: "/api/expense-categories/:id", phase: 2, access: "OWNER,MANAGER", summary: "Delete expense category (expenses keep existing, uncategorized)", response: "204" },
+  { method: "GET", path: "/api/expenses", phase: 2, access: "OWNER,MANAGER", summary: "List expenses", query: `from?, to?, categoryId?, ${page}`, response: "{ items: (Expense & { category })[], total, page, pageSize, sum }" },
+  { method: "GET", path: "/api/expenses/:id", phase: 2, access: "OWNER,MANAGER", summary: "Get expense", response: "Expense & { category }" },
+  { method: "POST", path: "/api/expenses", phase: 2, access: "OWNER,MANAGER", summary: "Record an expense (rent, salary, bills...)", body: "{ amount (>0), categoryId?, date?, method?, note? }", response: "Expense & { category }" },
+  { method: "PUT", path: "/api/expenses/:id", phase: 2, access: "OWNER,MANAGER", summary: "Update expense", body: "{ amount?, categoryId?, date?, method?, note? }", response: "Expense" },
+  { method: "DELETE", path: "/api/expenses/:id", phase: 2, access: "OWNER,MANAGER", summary: "Delete expense", response: "204" },
+
+  {
+    method: "GET", path: "/api/reports/profit-loss", phase: 2, access: "OWNER,MANAGER", summary: "Profit & loss statement", query: "from?, to?",
+    response: "{ from, to, grossSales, returns, discount, vat, revenue, costOfGoodsSold, grossProfit, expenses: { categoryId, category, amount }[], totalExpenses, netProfit }",
+    notes: "revenue = gross sales - returns - VAT. Sales report totals and dashboard profit are also net of returns from Phase 2 (new fields: returnsCount, returnsTotal, netTotal; daily rows: returns, netTotal)"
+  },
+  {
+    method: "GET", path: "/api/reports/reorder", phase: 2, access: "OWNER,MANAGER", summary: "Statistical reorder suggestions (no AI needed)", query: "days?=30 (history), coverDays?=14",
+    response: "{ method, days, coverDays, count, drafts: { supplierId, supplierName, total, lines: { productId, name, sku, unit, stock, reorderLevel, avgDailySales, stdDailySales, daysOfStockLeft, leadTimeDays, safetyStock, reorderPoint, quantity, unitCost, lineTotal, reason }[] }[] }",
+    notes: "Each draft maps to POST /api/purchases { supplierId, items: lines -> { productId, quantity, unitCost } } after a human approves it"
+  },
+
+  {
+    method: "GET", path: "/api/export/reports/:name", phase: 2, access: "OWNER,MANAGER", summary: "Download a report as CSV or PDF",
+    query: "name = sales | stock | top-products | dead-stock | profit-loss | expenses; format=csv|pdf (default csv); from?, to?, days?",
+    response: "file (text/csv with UTF-8 BOM, or application/pdf)", notes: "Use fetch with the Authorization header and save the blob"
+  },
+  { method: "GET", path: "/api/export/sales/:id", phase: 2, access: "any", summary: "Sale invoice PDF (or CSV of lines)", query: "format=pdf|csv (default pdf)", response: "file", notes: "Bangla product names render with Noto Sans Bengali" },
+  { method: "GET", path: "/api/export/purchases/:id", phase: 2, access: "OWNER,MANAGER", summary: "Purchase invoice PDF", response: "application/pdf" },
+
+  { method: "GET", path: "/api/settings", phase: 2, access: "any", summary: "Business settings", response: "{ id, name, phone, address, currency, vatPercent, invoiceFooter, language: 'bn'|'en', aiDailyLimit }" },
+  {
+    method: "PUT", path: "/api/settings", phase: 2, access: "OWNER", summary: "Update business settings",
+    body: "{ name?, phone?, address?, vatPercent? (0-100), invoiceFooter?, language?: 'bn'|'en' }", response: "Settings",
+    notes: "When a sale omits `vat`, VAT = (subtotal - discount) x vatPercent / 100"
+  },
+  { method: "PUT", path: "/api/suppliers/:id", phase: 2, access: "OWNER,MANAGER", summary: "Supplier gains leadTimeDays (days from order to delivery, default 7)", body: "{ leadTimeDays? } (in addition to the Phase 1 fields; also accepted on POST)", response: "Supplier" },
+
+  { method: "GET", path: "/api/ai/status", phase: 2, access: "any", summary: "AI availability and today's usage", response: "{ available, limit, usedToday, models: { fast, smart } }", notes: "All /api/ai/* return 503 { error } when the server has no ANTHROPIC_API_KEY, and 429 when the business's daily AI limit is used up" },
+  {
+    method: "POST", path: "/api/ai/chat", phase: 2, access: "any", summary: "Business assistant (Bangla or English), answers from live data via read-only tools",
+    body: "{ message, history?: { role: 'user'|'assistant', content }[] (max 20) }", response: "{ reply, toolsUsed: { name, input }[], model }",
+    notes: "Never invents numbers; STAFF gets no cost/profit data. Counts 1 against the daily AI limit"
+  },
+  { method: "GET", path: "/api/ai/daily-summary", phase: 2, access: "OWNER,MANAGER", summary: "Today's numbers plus an AI-written summary", query: "lang?=bn|en (default: settings.language)", response: "{ date, language, data: DailySummary, summary, model }" },
+  {
+    method: "GET", path: "/api/ai/reorder-suggestions", phase: 2, access: "OWNER,MANAGER", summary: "Reorder suggestions (statistical) with an AI explanation", query: "days?, coverDays?, lang?",
+    response: "/api/reports/reorder response & { explanation, model, approval }", notes: "Quantities come from statistics, the AI only explains. Drafts need human approval"
+  }
 ];
 
 export const conventions = [

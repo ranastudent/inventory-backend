@@ -67,6 +67,17 @@ productsRouter.get("/", async (req, res) => {
   res.json({ items: items.map(withLowStock), total, page: q.page, pageSize: q.pageSize });
 });
 
+// POS barcode scan: exact match on barcode, then SKU. Registered before /:id.
+productsRouter.get("/lookup", async (req, res) => {
+  const { barcode } = z.object({ barcode: z.string().trim().min(1).max(80) }).parse(req.query);
+  const businessId = bid(req);
+  const p =
+    (await prisma.product.findFirst({ where: { businessId, barcode, active: true }, include: { category: { select: { id: true, name: true } } } })) ??
+    (await prisma.product.findFirst({ where: { businessId, sku: barcode, active: true }, include: { category: { select: { id: true, name: true } } } }));
+  if (!p) throw notFound("Product");
+  res.json(withLowStock(p));
+});
+
 productsRouter.get("/:id", async (req, res) => {
   const p = await prisma.product.findFirst({
     where: { id: String(req.params.id), businessId: bid(req) },

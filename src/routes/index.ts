@@ -11,6 +11,11 @@ import { dashboardRouter } from "./dashboard";
 import { reportsRouter } from "./reports";
 import { usersRouter } from "./users";
 import { activityRouter } from "./activity";
+import { purchaseReturnsRouter, saleReturnsRouter } from "./returns";
+import { expenseCategoriesRouter, expensesRouter } from "./expenses";
+import { settingsRouter } from "./settings";
+import { exportsRouter } from "./exports";
+import { aiRouter } from "./ai";
 
 // All business routes require login and are scoped to req.user.businessId.
 export const apiRouter = Router();
@@ -28,3 +33,10 @@ apiRouter.use("/dashboard", dashboardRouter);
 apiRouter.use("/reports", reportsRouter);
 apiRouter.use("/users", usersRouter);
 apiRouter.use("/activity", activityRouter);
+apiRouter.use("/sale-returns", saleReturnsRouter);
+apiRouter.use("/purchase-returns", purchaseReturnsRouter);
+apiRouter.use("/expense-categories", expenseCategoriesRouter);
+apiRouter.use("/expenses", expensesRouter);
+apiRouter.use("/settings", settingsRouter);
+apiRouter.use("/export", exportsRouter);
+apiRouter.use("/ai", aiRouter);

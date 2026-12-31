@@ -4,6 +4,7 @@ import type { NextFunction, Request, Response } from "express";
  * STAFF must not see purchase costs or profit. Instead of remembering this in every handler,
  * strip these keys from every JSON response sent to a STAFF user.
  */
+export { strip as stripSensitive };
 export const SENSITIVE_KEYS = new Set([
   "costPrice",
   "unitCost",

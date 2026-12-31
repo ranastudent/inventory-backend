@@ -91,7 +91,13 @@ export async function createSale(tx: Prisma.TransactionClient, businessId: strin
   const subtotal = money(sum(lines.map((l) => l.total)));
   const discount = money(data.discount ?? 0);
   if (discount.greaterThan(subtotal)) throw badRequest("Discount cannot exceed the subtotal");
-  const vat = money(data.vat ?? 0);
+  let vat: Prisma.Decimal;
+  if (data.vat !== undefined) vat = money(data.vat);
+  else {
+    // Default VAT from business settings, applied after discount
+    const business = await tx.business.findUniqueOrThrow({ where: { id: businessId }, select: { vatPercent: true } });
+    vat = money(subtotal.sub(discount).mul(business.vatPercent).div(100));
+  }
   const total = subtotal.sub(discount).add(vat);
   const tendered = money(data.paid ?? total);
   const paid = tendered.greaterThan(total) ? total : tendered;

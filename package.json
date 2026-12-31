@@ -26,6 +26,8 @@
     "pre-push": "npm run check"
   },
   "dependencies": {
+    "@anthropic-ai/sdk": "^1.25.0",
+    "@expo-google-fonts/noto-sans-bengali": "^0.4.4",
     "@prisma/client": "^6.19.0",
     "bcryptjs": "^3.0.2",
     "cors": "^2.8.5",
@@ -34,6 +36,7 @@
     "helmet": "^8.1.0",
     "jsonwebtoken": "^9.0.2",
     "morgan": "^1.10.0",
+    "pdfkit": "^0.21.0",
     "zod": "^4.1.0"
   },
   "devDependencies": {
@@ -43,6 +46,7 @@
     "@types/jsonwebtoken": "^9.0.10",
     "@types/morgan": "^1.9.10",
     "@types/node": "^22.16.0",
+    "@types/pdfkit": "^0.17.7",
     "@types/supertest": "^6.0.3",
     "eslint": "^9.30.0",
     "prisma": "^6.19.0",

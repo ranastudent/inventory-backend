@@ -43,25 +43,35 @@ enum PartyType {
 }
 
 model Business {
-  id        String   @id @default(cuid())
-  name      String
-  phone     String?
-  address   String?
-  currency  String   @default("BDT")
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
+  id            String   @id @default(cuid())
+  name          String
+  phone         String?
+  address       String?
+  currency      String   @default("BDT")
+  // Settings (Phase 2)
+  vatPercent    Decimal  @default(0) @db.Decimal(5, 2)
+  invoiceFooter String?
+  language      String   @default("bn")
+  aiDailyLimit  Int      @default(50)
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
 
-  users          User[]
-  categories     Category[]
-  products       Product[]
-  suppliers      Supplier[]
-  customers      Customer[]
-  purchases      Purchase[]
-  sales          Sale[]
-  payments       Payment[]
-  stockMovements StockMovement[]
-  activityLogs   ActivityLog[]
-  sequences      Sequence[]
+  users             User[]
+  categories        Category[]
+  products          Product[]
+  suppliers         Supplier[]
+  customers         Customer[]
+  purchases         Purchase[]
+  sales             Sale[]
+  payments          Payment[]
+  stockMovements    StockMovement[]
+  activityLogs      ActivityLog[]
+  sequences         Sequence[]
+  saleReturns       SaleReturn[]
+  purchaseReturns   PurchaseReturn[]
+  expenseCategories ExpenseCategory[]
+  expenses          Expense[]
+  aiUsage           AiUsage[]
 }
 
 model User {
@@ -91,61 +101,67 @@ model Category {
 }
 
 model Supplier {
-  id         String     @id @default(cuid())
-  businessId String
-  business   Business   @relation(fields: [businessId], references: [id], onDelete: Cascade)
-  name       String
-  phone      String?
-  email      String?
-  address    String?
+  id              String           @id @default(cuid())
+  businessId      String
+  business        Business         @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  name            String
+  phone           String?
+  email           String?
+  address         String?
   // Amount WE owe this supplier
-  balanceDue Decimal    @default(0) @db.Decimal(14, 2)
-  createdAt  DateTime   @default(now())
-  updatedAt  DateTime   @updatedAt
-  purchases  Purchase[]
-  payments   Payment[]
+  balanceDue      Decimal          @default(0) @db.Decimal(14, 2)
+  // Typical days from order to delivery (reorder suggestions)
+  leadTimeDays    Int              @default(7)
+  createdAt       DateTime         @default(now())
+  updatedAt       DateTime         @updatedAt
+  purchases       Purchase[]
+  payments        Payment[]
+  purchaseReturns PurchaseReturn[]
 
   @@index([businessId])
 }
 
 model Customer {
-  id          String    @id @default(cuid())
+  id          String       @id @default(cuid())
   businessId  String
-  business    Business  @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  business    Business     @relation(fields: [businessId], references: [id], onDelete: Cascade)
   name        String
   phone       String?
   address     String?
   // Amount this customer owes US (baki)
-  balanceDue  Decimal   @default(0) @db.Decimal(14, 2)
-  creditLimit Decimal?  @db.Decimal(14, 2)
-  createdAt   DateTime  @default(now())
-  updatedAt   DateTime  @updatedAt
+  balanceDue  Decimal      @default(0) @db.Decimal(14, 2)
+  creditLimit Decimal?     @db.Decimal(14, 2)
+  createdAt   DateTime     @default(now())
+  updatedAt   DateTime     @updatedAt
   sales       Sale[]
   payments    Payment[]
+  saleReturns SaleReturn[]
 
   @@index([businessId])
 }
 
 model Product {
-  id           String          @id @default(cuid())
-  businessId   String
-  business     Business        @relation(fields: [businessId], references: [id], onDelete: Cascade)
-  name         String
-  sku          String
-  barcode      String?
-  categoryId   String?
-  category     Category?       @relation(fields: [categoryId], references: [id], onDelete: SetNull)
-  unit         String          @default("pcs")
-  costPrice    Decimal         @default(0) @db.Decimal(14, 2)
-  salePrice    Decimal         @default(0) @db.Decimal(14, 2)
-  stock        Decimal         @default(0) @db.Decimal(14, 3)
-  reorderLevel Decimal         @default(0) @db.Decimal(14, 3)
-  active       Boolean         @default(true)
-  createdAt    DateTime        @default(now())
-  updatedAt    DateTime        @updatedAt
-  movements    StockMovement[]
-  saleItems    SaleItem[]
-  purchaseItems PurchaseItem[]
+  id                  String               @id @default(cuid())
+  businessId          String
+  business            Business             @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  name                String
+  sku                 String
+  barcode             String?
+  categoryId          String?
+  category            Category?            @relation(fields: [categoryId], references: [id], onDelete: SetNull)
+  unit                String               @default("pcs")
+  costPrice           Decimal              @default(0) @db.Decimal(14, 2)
+  salePrice           Decimal              @default(0) @db.Decimal(14, 2)
+  stock               Decimal              @default(0) @db.Decimal(14, 3)
+  reorderLevel        Decimal              @default(0) @db.Decimal(14, 3)
+  active              Boolean              @default(true)
+  createdAt           DateTime             @default(now())
+  updatedAt           DateTime             @updatedAt
+  movements           StockMovement[]
+  saleItems           SaleItem[]
+  purchaseItems       PurchaseItem[]
+  saleReturnItems     SaleReturnItem[]
+  purchaseReturnItems PurchaseReturnItem[]
 
   @@unique([businessId, sku])
   @@index([businessId, name])
@@ -174,37 +190,39 @@ model StockMovement {
 }
 
 model Purchase {
-  id         String         @id @default(cuid())
-  businessId String
-  business   Business       @relation(fields: [businessId], references: [id], onDelete: Cascade)
-  invoiceNo  String
-  supplierId String?
-  supplier   Supplier?      @relation(fields: [supplierId], references: [id], onDelete: SetNull)
-  date       DateTime       @default(now())
-  subtotal   Decimal        @db.Decimal(14, 2)
-  discount   Decimal        @default(0) @db.Decimal(14, 2)
-  total      Decimal        @db.Decimal(14, 2)
-  paid       Decimal        @default(0) @db.Decimal(14, 2)
-  due        Decimal        @default(0) @db.Decimal(14, 2)
-  paymentMethod PaymentMethod @default(CASH)
-  note       String?
-  userId     String?
-  createdAt  DateTime       @default(now())
-  items      PurchaseItem[]
+  id            String           @id @default(cuid())
+  businessId    String
+  business      Business         @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  invoiceNo     String
+  supplierId    String?
+  supplier      Supplier?        @relation(fields: [supplierId], references: [id], onDelete: SetNull)
+  date          DateTime         @default(now())
+  subtotal      Decimal          @db.Decimal(14, 2)
+  discount      Decimal          @default(0) @db.Decimal(14, 2)
+  total         Decimal          @db.Decimal(14, 2)
+  paid          Decimal          @default(0) @db.Decimal(14, 2)
+  due           Decimal          @default(0) @db.Decimal(14, 2)
+  paymentMethod PaymentMethod    @default(CASH)
+  note          String?
+  userId        String?
+  createdAt     DateTime         @default(now())
+  items         PurchaseItem[]
+  returns       PurchaseReturn[]
 
   @@unique([businessId, invoiceNo])
   @@index([businessId, date])
 }
 
 model PurchaseItem {
-  id         String   @id @default(cuid())
-  purchaseId String
-  purchase   Purchase @relation(fields: [purchaseId], references: [id], onDelete: Cascade)
-  productId  String
-  product    Product  @relation(fields: [productId], references: [id])
-  quantity   Decimal  @db.Decimal(14, 3)
-  unitCost   Decimal  @db.Decimal(14, 2)
-  total      Decimal  @db.Decimal(14, 2)
+  id          String               @id @default(cuid())
+  purchaseId  String
+  purchase    Purchase             @relation(fields: [purchaseId], references: [id], onDelete: Cascade)
+  productId   String
+  product     Product              @relation(fields: [productId], references: [id])
+  quantity    Decimal              @db.Decimal(14, 3)
+  unitCost    Decimal              @db.Decimal(14, 2)
+  total       Decimal              @db.Decimal(14, 2)
+  returnItems PurchaseReturnItem[]
 }
 
 model Sale {
@@ -228,21 +246,23 @@ model Sale {
   userId        String?
   createdAt     DateTime      @default(now())
   items         SaleItem[]
+  returns       SaleReturn[]
 
   @@unique([businessId, invoiceNo])
   @@index([businessId, date])
 }
 
 model SaleItem {
-  id        String  @id @default(cuid())
-  saleId    String
-  sale      Sale    @relation(fields: [saleId], references: [id], onDelete: Cascade)
-  productId String
-  product   Product @relation(fields: [productId], references: [id])
-  quantity  Decimal @db.Decimal(14, 3)
-  unitPrice Decimal @db.Decimal(14, 2)
-  unitCost  Decimal @db.Decimal(14, 2)
-  total     Decimal @db.Decimal(14, 2)
+  id          String           @id @default(cuid())
+  saleId      String
+  sale        Sale             @relation(fields: [saleId], references: [id], onDelete: Cascade)
+  productId   String
+  product     Product          @relation(fields: [productId], references: [id])
+  quantity    Decimal          @db.Decimal(14, 3)
+  unitPrice   Decimal          @db.Decimal(14, 2)
+  unitCost    Decimal          @db.Decimal(14, 2)
+  total       Decimal          @db.Decimal(14, 2)
+  returnItems SaleReturnItem[]
 }
 
 // Money received from customers / paid to suppliers outside of the original invoice
@@ -286,4 +306,121 @@ model Sequence {
   value      Int      @default(0)
 
   @@id([businessId, key])
+}
+
+// ---------------- Phase 2 ----------------
+
+model SaleReturn {
+  id           String           @id @default(cuid())
+  businessId   String
+  business     Business         @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  returnNo     String
+  saleId       String
+  sale         Sale             @relation(fields: [saleId], references: [id], onDelete: Cascade)
+  customerId   String?
+  customer     Customer?        @relation(fields: [customerId], references: [id], onDelete: SetNull)
+  date         DateTime         @default(now())
+  // Value of returned goods incl. their share of discount and VAT
+  amount       Decimal          @db.Decimal(14, 2)
+  vatAmount    Decimal          @default(0) @db.Decimal(14, 2)
+  costTotal    Decimal          @default(0) @db.Decimal(14, 2)
+  // Part of `amount` settled by reducing the customer's due; the rest is refunded in cash
+  dueAdjusted  Decimal          @default(0) @db.Decimal(14, 2)
+  refunded     Decimal          @default(0) @db.Decimal(14, 2)
+  refundMethod PaymentMethod    @default(CASH)
+  note         String?
+  userId       String?
+  createdAt    DateTime         @default(now())
+  items        SaleReturnItem[]
+
+  @@unique([businessId, returnNo])
+  @@index([businessId, date])
+}
+
+model SaleReturnItem {
+  id         String     @id @default(cuid())
+  returnId   String
+  saleReturn SaleReturn @relation(fields: [returnId], references: [id], onDelete: Cascade)
+  saleItemId String
+  saleItem   SaleItem   @relation(fields: [saleItemId], references: [id], onDelete: Cascade)
+  productId  String
+  product    Product    @relation(fields: [productId], references: [id])
+  quantity   Decimal    @db.Decimal(14, 3)
+  unitPrice  Decimal    @db.Decimal(14, 2)
+  unitCost   Decimal    @db.Decimal(14, 2)
+  total      Decimal    @db.Decimal(14, 2)
+}
+
+model PurchaseReturn {
+  id          String               @id @default(cuid())
+  businessId  String
+  business    Business             @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  returnNo    String
+  purchaseId  String
+  purchase    Purchase             @relation(fields: [purchaseId], references: [id], onDelete: Cascade)
+  supplierId  String?
+  supplier    Supplier?            @relation(fields: [supplierId], references: [id], onDelete: SetNull)
+  date        DateTime             @default(now())
+  amount      Decimal              @db.Decimal(14, 2)
+  // Part of `amount` settled by reducing what we owe the supplier; the rest is received back in cash
+  dueAdjusted Decimal              @default(0) @db.Decimal(14, 2)
+  received    Decimal              @default(0) @db.Decimal(14, 2)
+  note        String?
+  userId      String?
+  createdAt   DateTime             @default(now())
+  items       PurchaseReturnItem[]
+
+  @@unique([businessId, returnNo])
+  @@index([businessId, date])
+}
+
+model PurchaseReturnItem {
+  id             String         @id @default(cuid())
+  returnId       String
+  purchaseReturn PurchaseReturn @relation(fields: [returnId], references: [id], onDelete: Cascade)
+  purchaseItemId String
+  purchaseItem   PurchaseItem   @relation(fields: [purchaseItemId], references: [id], onDelete: Cascade)
+  productId      String
+  product        Product        @relation(fields: [productId], references: [id])
+  quantity       Decimal        @db.Decimal(14, 3)
+  unitCost       Decimal        @db.Decimal(14, 2)
+  total          Decimal        @db.Decimal(14, 2)
+}
+
+model ExpenseCategory {
+  id         String    @id @default(cuid())
+  businessId String
+  business   Business  @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  name       String
+  createdAt  DateTime  @default(now())
+  expenses   Expense[]
+
+  @@unique([businessId, name])
+}
+
+model Expense {
+  id         String           @id @default(cuid())
+  businessId String
+  business   Business         @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  categoryId String?
+  category   ExpenseCategory? @relation(fields: [categoryId], references: [id], onDelete: SetNull)
+  amount     Decimal          @db.Decimal(14, 2)
+  date       DateTime         @default(now())
+  method     PaymentMethod    @default(CASH)
+  note       String?
+  userId     String?
+  createdAt  DateTime         @default(now())
+  updatedAt  DateTime         @updatedAt
+
+  @@index([businessId, date])
+}
+
+// AI calls per business per Bangladesh day (daily limit)
+model AiUsage {
+  businessId String
+  business   Business @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  day        String
+  count      Int      @default(0)
+
+  @@id([businessId, day])
 }

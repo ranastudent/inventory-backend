@@ -129,8 +129,16 @@ const supplierFields = {
   email: z.string().trim().email().optional().nullable().or(z.literal("").transform(() => null)),
   address: zOptText(300)
 };
-const supplierCreate = z.object({ ...supplierFields, openingBalance: zMoney().optional() });
-const supplierUpdate = z.object({ ...supplierFields, name: supplierFields.name.optional() });
+const supplierCreate = z.object({
+  ...supplierFields,
+  leadTimeDays: z.coerce.number().int().min(0).max(365).optional(),
+  openingBalance: zMoney().optional()
+});
+const supplierUpdate = z.object({
+  ...supplierFields,
+  name: supplierFields.name.optional(),
+  leadTimeDays: z.coerce.number().int().min(0).max(365).optional()
+});
 
 suppliersRouter.get("/", async (req, res) => {
   const q = listQuery.parse(req.query);
@@ -160,6 +168,7 @@ suppliersRouter.post("/", requireRole("OWNER", "MANAGER"), async (req, res) => {
         phone: data.phone ?? null,
         email: data.email ?? null,
         address: data.address ?? null,
+        leadTimeDays: data.leadTimeDays ?? 7,
         balanceDue: data.openingBalance ?? 0
       }
     });
@@ -175,7 +184,7 @@ suppliersRouter.put("/:id", requireRole("OWNER", "MANAGER"), async (req, res) =>
   if (!existing) throw notFound("Supplier");
   const s = await prisma.supplier.update({
     where: { id: existing.id },
-    data: { name: data.name, phone: data.phone, email: data.email, address: data.address }
+    data: { name: data.name, phone: data.phone, email: data.email, address: data.address, leadTimeDays: data.leadTimeDays }
   });
   res.json(s);
 });
@@ -225,14 +234,29 @@ suppliersRouter.get("/:id/ledger", async (req, res) => {
   res.json({ supplier: s, ...buildLedger(entries, s.balanceDue, from ? new Date(from) : undefined) });
 });
 
-// Returns are added in Phase 2; these hooks keep the ledger code in one place.
-export const ledgerHooks = {
-  customerReturns: async (_businessId: string, _customerId: string): Promise<RawEntry[]> => [],
-  supplierReturns: async (_businessId: string, _supplierId: string): Promise<RawEntry[]> => []
-};
-function customerReturns(businessId: string, customerId: string) {
-  return ledgerHooks.customerReturns(businessId, customerId);
+async function customerReturns(businessId: string, customerId: string): Promise<RawEntry[]> {
+  const rows = await prisma.saleReturn.findMany({ where: { businessId, customerId } });
+  // Goods returned reduce the balance by `amount`; cash handed back (refunded) does not
+  return rows.map((r) => ({
+    date: r.date,
+    type: "SALE_RETURN",
+    refId: r.id,
+    refNo: r.returnNo,
+    description: `Return ${r.returnNo} (value ${r.amount}, refunded ${r.refunded})`,
+    debit: r.refunded,
+    credit: r.amount
+  }));
 }
-function supplierReturns(businessId: string, supplierId: string) {
-  return ledgerHooks.supplierReturns(businessId, supplierId);
+
+async function supplierReturns(businessId: string, supplierId: string): Promise<RawEntry[]> {
+  const rows = await prisma.purchaseReturn.findMany({ where: { businessId, supplierId } });
+  return rows.map((r) => ({
+    date: r.date,
+    type: "PURCHASE_RETURN",
+    refId: r.id,
+    refNo: r.returnNo,
+    description: `Return to supplier ${r.returnNo} (value ${r.amount}, received ${r.received})`,
+    debit: r.received,
+    credit: r.amount
+  }));
 }
