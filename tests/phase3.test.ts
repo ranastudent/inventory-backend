@@ -245,13 +245,15 @@ describe("anomaly alerts", () => {
     expect((await authed(other).get("/api/alerts")).body.total).toBe(0);
 
     const largeBefore = (await authed(owner).get("/api/alerts?type=LARGE_ADJUSTMENT")).body.total;
+    // Counted as a difference: between 23:00 and 06:00 Bangladesh time the default odd hours already flag the actions above
+    const oddBefore = (await authed(owner).get("/api/alerts?type=ODD_HOUR_ACTIVITY")).body.total;
     const h = bdHour();
     const set = await authed(owner).put("/api/settings").send({ oddHourStart: h, oddHourEnd: (h + 1) % 24, largeAdjustmentValue: 0 });
     expect(set.status).toBe(200);
     expect(set.body).toMatchObject({ oddHourStart: h, largeAdjustmentValue: "0" });
     await authed(owner).post(`/api/products/${p.id}/adjust`).send({ quantity: -5 });
     const odd = await authed(owner).get("/api/alerts?type=ODD_HOUR_ACTIVITY");
-    expect(odd.body.total).toBe(1);
+    expect(odd.body.total).toBe(oddBefore + 1);
     expect((await authed(owner).get("/api/alerts?type=LARGE_ADJUSTMENT")).body.total).toBe(largeBefore); // turned off
     await authed(owner).put("/api/settings").send({ oddHourStart: 23, oddHourEnd: 6, largeAdjustmentValue: 5000 });
 
