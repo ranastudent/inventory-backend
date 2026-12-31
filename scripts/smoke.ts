@@ -147,7 +147,61 @@ async function phase2() {
   console.log(`  (AI ${ai.status === 200 ? "configured" : "not configured: 503 as designed"})`);
 }
 
-const phases: Record<number, () => Promise<void>> = { 1: phase1, 2: phase2 };
+async function phase3() {
+  const iso = (d: number) => new Date(Date.now() + d * 86400000).toISOString().slice(0, 10);
+  const whs = await call("GET", "/api/warehouses");
+  const main = whs?.find((w: any) => w.isDefault);
+  check("default warehouse", !!main, whs);
+  const b2 = await call("POST", "/api/warehouses", { name: "Smoke Branch" });
+  const p = await call("POST", "/api/products", { name: "Smoke Milk", trackBatch: true, costPrice: 50, salePrice: 70 });
+  await call("POST", "/api/purchases", {
+    items: [
+      { productId: p.id, quantity: 5, unitCost: 50, batchNo: "LATE", expiryDate: iso(60) },
+      { productId: p.id, quantity: 3, unitCost: 50, batchNo: "SOON", expiryDate: iso(10) }
+    ],
+    paid: 400
+  });
+  const sale = await call("POST", "/api/sales", { items: [{ productId: p.id, quantity: 4 }] });
+  check("FEFO allocation", sale?.items?.[0]?.batches?.[0]?.batch?.batchNo === "SOON", sale?.items?.[0]?.batches);
+  const t = await call("POST", "/api/transfers", { fromWarehouseId: main.id, toWarehouseId: b2.id, items: [{ productId: p.id, quantity: 2 }] });
+  check("transfer number", /^TRF-\d{6}$/.test(t?.transferNo ?? ""), t);
+  const ps = await call("GET", `/api/products/${p.id}/stock`);
+  check("per-warehouse stock", ps?.warehouses?.length === 2 && ps.total === "4", ps);
+  const near = await call("GET", "/api/batches/near-expiry?days=30");
+  check("near expiry", Array.isArray(near?.items), near);
+  const shirt = await call("POST", "/api/products", { name: "Smoke Shirt", costPrice: 200, salePrice: 300 });
+  const v = await call("POST", `/api/products/${shirt.id}/variants`, { attributes: { size: "M", colour: "Blue" }, openingStock: 3 });
+  check("variant", v?.parentId === shirt.id, v);
+  const ph = await call("POST", "/api/products", { name: "Smoke Phone", trackSerial: true, costPrice: 9000, salePrice: 11000 });
+  const imei = `SMK${Date.now()}`;
+  await call("POST", "/api/purchases", { items: [{ productId: ph.id, quantity: 1, unitCost: 9000, serials: [imei] }], paid: 9000 });
+  await call("POST", "/api/sales", { items: [{ productId: ph.id, quantity: 1, unitPrice: 8000, serials: [imei] }], paid: 10000 });
+  const ser = await call("GET", `/api/serials/${imei}`);
+  check("serial sold", ser?.status === "SOLD", ser);
+  const alerts = await call("GET", "/api/alerts");
+  check("below-cost alert", alerts?.items?.some((a: any) => a.type === "SALE_BELOW_COST"), alerts);
+  await call("POST", "/api/alerts/read-all");
+  const c = await call("POST", "/api/customers", { name: "Smoke Due", phone: "01700000001" });
+  await call("POST", "/api/sales", { customerId: c.id, items: [{ productId: shirt.id, quantity: 1 }], paid: 0 }, [201, 400]);
+  const sms = await call("POST", `/api/sms/due-reminder/${c.id}`);
+  check("sms logged", typeof sms?.delivered === "boolean", sms);
+  await call("GET", "/api/sms/logs");
+  const csv = "পণ্যের নাম,ক্রয়মূল্য,বিক্রয়মূল্য,স্টক\nSmoke Import A,10,15,4\nSmoke Milk,50,70,1";
+  const prev = await call("POST", "/api/import/products/preview", { csv });
+  check("import preview", prev?.summary?.new === 1 && prev?.summary?.duplicates === 1, prev?.summary);
+  const com = await call("POST", "/api/import/products/commit", { csv });
+  check("import commit", com?.created === 1, com);
+  const st = await call("PUT", "/api/settings", { dueReminderDays: 7, largeAdjustmentValue: 5000 });
+  check("settings thresholds", st?.dueReminderDays === 7, st);
+  const scan = await fetch(BASE + "/api/ai/scan-invoice", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+    body: JSON.stringify({ image: "A".repeat(200) })
+  });
+  check("scan-invoice 503 without key (or 4xx/200 with key)", [503, 422, 200, 502].includes(scan.status), scan.status);
+}
+
+const phases: Record<number, () => Promise<void>> = { 1: phase1, 2: phase2, 3: phase3 };
 
 export function registerPhase(n: number, fn: () => Promise<void>) {
   phases[n] = fn;

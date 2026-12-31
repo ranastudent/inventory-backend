@@ -16,6 +16,9 @@ import { expenseCategoriesRouter, expensesRouter } from "./expenses";
 import { settingsRouter } from "./settings";
 import { exportsRouter } from "./exports";
 import { aiRouter } from "./ai";
+import { importRouter } from "./import";
+import { transfersRouter, warehousesRouter } from "./warehouses";
+import { alertsRouter, batchesRouter, serialsRouter, smsRouter } from "./tracking";
 
 // All business routes require login and are scoped to req.user.businessId.
 export const apiRouter = Router();
@@ -40,3 +43,10 @@ apiRouter.use("/expenses", expensesRouter);
 apiRouter.use("/settings", settingsRouter);
 apiRouter.use("/export", exportsRouter);
 apiRouter.use("/ai", aiRouter);
+apiRouter.use("/warehouses", warehousesRouter);
+apiRouter.use("/transfers", transfersRouter);
+apiRouter.use("/batches", batchesRouter);
+apiRouter.use("/serials", serialsRouter);
+apiRouter.use("/alerts", alertsRouter);
+apiRouter.use("/sms", smsRouter);
+apiRouter.use("/import", importRouter);

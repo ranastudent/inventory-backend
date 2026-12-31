@@ -7,7 +7,9 @@ import { bid, requireRole } from "../middleware/auth";
 import { withTx } from "../lib/tx";
 import { logActivity } from "../lib/activity";
 import { pageQuery, paging, zDate, zId, zMoney, zOptText, zPaymentMethod, zQty } from "../lib/validate";
-import { loadProducts, moveStock } from "../services/stock";
+import { loadProducts, moveStock, resolveWarehouse } from "../services/stock";
+import { receiveTracked } from "../services/tracking";
+import { detectAnomalies } from "../services/anomalies";
 import { nextNumber } from "../lib/sequence";
 import { money, sum } from "../lib/decimal";
 import { parseRange } from "../lib/time";
@@ -17,9 +19,19 @@ purchasesRouter.use(requireRole("OWNER", "MANAGER"));
 
 const createSchema = z.object({
   supplierId: zId.optional().nullable(),
+  warehouseId: zId.optional().nullable(),
   date: zDate.optional(),
   items: z
-    .array(z.object({ productId: zId, quantity: zQty(), unitCost: zMoney() }))
+    .array(
+      z.object({
+        productId: zId,
+        quantity: zQty(),
+        unitCost: zMoney(),
+        batchNo: z.string().trim().max(60).optional().nullable(),
+        expiryDate: zDate.optional().nullable(),
+        serials: z.array(z.string().trim().min(1).max(80)).max(1000).optional()
+      })
+    )
     .min(1)
     .max(500),
   discount: zMoney().optional(),
@@ -59,7 +71,13 @@ purchasesRouter.get("/:id", async (req, res) => {
     where: { id: String(req.params.id), businessId: bid(req) },
     include: {
       supplier: true,
-      items: { include: { product: { select: { id: true, name: true, sku: true, unit: true } } } }
+      items: {
+        include: {
+          product: { select: { id: true, name: true, sku: true, unit: true } },
+          batches: { select: { id: true, batchNo: true, expiryDate: true, quantity: true } },
+          serials: { select: { serial: true, status: true } }
+        }
+      }
     }
   });
   if (!p) throw notFound("Purchase");
@@ -75,7 +93,8 @@ purchasesRouter.post("/", async (req, res) => {
       const s = await tx.supplier.findFirst({ where: { id: data.supplierId, businessId } });
       if (!s) throw badRequest("Supplier not found");
     }
-    await loadProducts(tx, businessId, data.items.map((i) => i.productId));
+    const products = await loadProducts(tx, businessId, data.items.map((i) => i.productId));
+    const warehouseId = await resolveWarehouse(tx, businessId, data.warehouseId);
 
     const lines = data.items.map((i) => ({ ...i, total: money(i.quantity.mul(i.unitCost)) }));
     const subtotal = money(sum(lines.map((l) => l.total)));
@@ -93,6 +112,7 @@ purchasesRouter.post("/", async (req, res) => {
         businessId,
         invoiceNo,
         supplierId: data.supplierId ?? null,
+        warehouseId,
         date: data.date ?? new Date(),
         subtotal,
         discount,
@@ -101,14 +121,26 @@ purchasesRouter.post("/", async (req, res) => {
         due,
         paymentMethod: data.method ?? (paid.isZero() ? "DUE" : "CASH"),
         note: data.note ?? null,
-        userId: req.user!.id,
-        items: {
-          create: lines.map((l) => ({ productId: l.productId, quantity: l.quantity, unitCost: l.unitCost, total: l.total }))
-        }
+        userId: req.user!.id
       }
     });
 
     for (const l of lines) {
+      const item = await tx.purchaseItem.create({
+        data: { purchaseId: created.id, productId: l.productId, quantity: l.quantity, unitCost: l.unitCost, total: l.total }
+      });
+      const { batchId } = await receiveTracked(tx, {
+        businessId,
+        product: products.get(l.productId)!,
+        quantity: l.quantity,
+        warehouseId,
+        purchaseItemId: item.id,
+        batchNo: l.batchNo,
+        expiryDate: l.expiryDate,
+        unitCost: l.unitCost,
+        serials: l.serials,
+        defaultBatchNo: invoiceNo
+      });
       await moveStock(tx, {
         businessId,
         productId: l.productId,
@@ -117,11 +149,14 @@ purchasesRouter.post("/", async (req, res) => {
         unitCost: l.unitCost,
         refType: "PURCHASE",
         refId: created.id,
-        userId: req.user!.id
+        userId: req.user!.id,
+        warehouseId,
+        batchId
       });
       // Latest purchase cost becomes the product's cost price
       await tx.product.update({ where: { id: l.productId }, data: { costPrice: l.unitCost } });
     }
+    await detectAnomalies(tx, req, { kind: "purchase", entityId: created.id, label: invoiceNo });
 
     if (due.greaterThan(0)) {
       await tx.supplier.update({ where: { id: data.supplierId! }, data: { balanceDue: { increment: due } } });

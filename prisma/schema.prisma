@@ -43,18 +43,23 @@ enum PartyType {
 }
 
 model Business {
-  id            String   @id @default(cuid())
-  name          String
-  phone         String?
-  address       String?
-  currency      String   @default("BDT")
+  id                   String   @id @default(cuid())
+  name                 String
+  phone                String?
+  address              String?
+  currency             String   @default("BDT")
   // Settings (Phase 2)
-  vatPercent    Decimal  @default(0) @db.Decimal(5, 2)
-  invoiceFooter String?
-  language      String   @default("bn")
-  aiDailyLimit  Int      @default(50)
-  createdAt     DateTime @default(now())
-  updatedAt     DateTime @updatedAt
+  vatPercent           Decimal  @default(0) @db.Decimal(5, 2)
+  invoiceFooter        String?
+  language             String   @default("bn")
+  aiDailyLimit         Int      @default(50)
+  defaultWarehouseId   String?
+  dueReminderDays      Int      @default(7)
+  largeAdjustmentValue Decimal  @default(5000) @db.Decimal(14, 2)
+  oddHourStart         Int      @default(23)
+  oddHourEnd           Int      @default(6)
+  createdAt            DateTime @default(now())
+  updatedAt            DateTime @updatedAt
 
   users             User[]
   categories        Category[]
@@ -72,6 +77,12 @@ model Business {
   expenseCategories ExpenseCategory[]
   expenses          Expense[]
   aiUsage           AiUsage[]
+  warehouses        Warehouse[]
+  stockTransfers    StockTransfer[]
+  productBatches    ProductBatch[]
+  productSerials    ProductSerial[]
+  alerts            Alert[]
+  smsLogs           SmsLog[]
 }
 
 model User {
@@ -122,20 +133,21 @@ model Supplier {
 }
 
 model Customer {
-  id          String       @id @default(cuid())
-  businessId  String
-  business    Business     @relation(fields: [businessId], references: [id], onDelete: Cascade)
-  name        String
-  phone       String?
-  address     String?
+  id             String       @id @default(cuid())
+  businessId     String
+  business       Business     @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  name           String
+  phone          String?
+  address        String?
   // Amount this customer owes US (baki)
-  balanceDue  Decimal      @default(0) @db.Decimal(14, 2)
-  creditLimit Decimal?     @db.Decimal(14, 2)
-  createdAt   DateTime     @default(now())
-  updatedAt   DateTime     @updatedAt
-  sales       Sale[]
-  payments    Payment[]
-  saleReturns SaleReturn[]
+  balanceDue     Decimal      @default(0) @db.Decimal(14, 2)
+  creditLimit    Decimal?     @db.Decimal(14, 2)
+  lastReminderAt DateTime?
+  createdAt      DateTime     @default(now())
+  updatedAt      DateTime     @updatedAt
+  sales          Sale[]
+  payments       Payment[]
+  saleReturns    SaleReturn[]
 
   @@index([businessId])
 }
@@ -155,6 +167,13 @@ model Product {
   stock               Decimal              @default(0) @db.Decimal(14, 3)
   reorderLevel        Decimal              @default(0) @db.Decimal(14, 3)
   active              Boolean              @default(true)
+  // Phase 3: variants are full products pointing at a parent (template) product
+  parentId            String?
+  parent              Product?             @relation("Variants", fields: [parentId], references: [id], onDelete: SetNull)
+  variants            Product[]            @relation("Variants")
+  attributes          Json?
+  trackBatch          Boolean              @default(false)
+  trackSerial         Boolean              @default(false)
   createdAt           DateTime             @default(now())
   updatedAt           DateTime             @updatedAt
   movements           StockMovement[]
@@ -162,28 +181,35 @@ model Product {
   purchaseItems       PurchaseItem[]
   saleReturnItems     SaleReturnItem[]
   purchaseReturnItems PurchaseReturnItem[]
+  warehouseStock      ProductStock[]
+  batches             ProductBatch[]
+  serials             ProductSerial[]
+  transferItems       StockTransferItem[]
 
   @@unique([businessId, sku])
+  @@index([parentId])
   @@index([businessId, name])
   @@index([businessId, barcode])
 }
 
 // Every change to stock is recorded here: the full history feeds reports and forecasting.
 model StockMovement {
-  id         String       @id @default(cuid())
-  businessId String
-  business   Business     @relation(fields: [businessId], references: [id], onDelete: Cascade)
-  productId  String
-  product    Product      @relation(fields: [productId], references: [id], onDelete: Cascade)
-  type       MovementType
+  id          String       @id @default(cuid())
+  businessId  String
+  business    Business     @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  productId   String
+  product     Product      @relation(fields: [productId], references: [id], onDelete: Cascade)
+  type        MovementType
   // Signed: positive adds stock, negative removes it
-  quantity   Decimal      @db.Decimal(14, 3)
-  unitCost   Decimal?     @db.Decimal(14, 2)
-  refType    String?
-  refId      String?
-  note       String?
-  userId     String?
-  createdAt  DateTime     @default(now())
+  quantity    Decimal      @db.Decimal(14, 3)
+  unitCost    Decimal?     @db.Decimal(14, 2)
+  refType     String?
+  refId       String?
+  note        String?
+  userId      String?
+  warehouseId String?
+  batchId     String?
+  createdAt   DateTime     @default(now())
 
   @@index([businessId, productId, createdAt])
   @@index([businessId, createdAt])
@@ -205,6 +231,7 @@ model Purchase {
   paymentMethod PaymentMethod    @default(CASH)
   note          String?
   userId        String?
+  warehouseId   String?
   createdAt     DateTime         @default(now())
   items         PurchaseItem[]
   returns       PurchaseReturn[]
@@ -223,6 +250,8 @@ model PurchaseItem {
   unitCost    Decimal              @db.Decimal(14, 2)
   total       Decimal              @db.Decimal(14, 2)
   returnItems PurchaseReturnItem[]
+  batches     ProductBatch[]
+  serials     ProductSerial[]
 }
 
 model Sale {
@@ -244,6 +273,7 @@ model Sale {
   paymentMethod PaymentMethod @default(CASH)
   note          String?
   userId        String?
+  warehouseId   String?
   createdAt     DateTime      @default(now())
   items         SaleItem[]
   returns       SaleReturn[]
@@ -263,6 +293,8 @@ model SaleItem {
   unitCost    Decimal          @db.Decimal(14, 2)
   total       Decimal          @db.Decimal(14, 2)
   returnItems SaleReturnItem[]
+  batches     SaleItemBatch[]
+  serials     ProductSerial[]
 }
 
 // Money received from customers / paid to suppliers outside of the original invoice
@@ -423,4 +455,164 @@ model AiUsage {
   count      Int      @default(0)
 
   @@id([businessId, day])
+}
+
+// ---------------- Phase 3 ----------------
+
+model Warehouse {
+  id           String          @id @default(cuid())
+  businessId   String
+  business     Business        @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  name         String
+  address      String?
+  active       Boolean         @default(true)
+  createdAt    DateTime        @default(now())
+  stock        ProductStock[]
+  transfersOut StockTransfer[] @relation("TransferFrom")
+  transfersIn  StockTransfer[] @relation("TransferTo")
+  batches      ProductBatch[]
+  serials      ProductSerial[]
+
+  @@unique([businessId, name])
+}
+
+// Stock of a product in one warehouse. Product.stock is always the sum over warehouses.
+model ProductStock {
+  productId   String
+  product     Product   @relation(fields: [productId], references: [id], onDelete: Cascade)
+  warehouseId String
+  warehouse   Warehouse @relation(fields: [warehouseId], references: [id], onDelete: Cascade)
+  quantity    Decimal   @default(0) @db.Decimal(14, 3)
+
+  @@id([productId, warehouseId])
+  @@index([warehouseId])
+}
+
+model StockTransfer {
+  id              String              @id @default(cuid())
+  businessId      String
+  business        Business            @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  transferNo      String
+  fromWarehouseId String
+  fromWarehouse   Warehouse           @relation("TransferFrom", fields: [fromWarehouseId], references: [id])
+  toWarehouseId   String
+  toWarehouse     Warehouse           @relation("TransferTo", fields: [toWarehouseId], references: [id])
+  date            DateTime            @default(now())
+  note            String?
+  userId          String?
+  createdAt       DateTime            @default(now())
+  items           StockTransferItem[]
+
+  @@unique([businessId, transferNo])
+  @@index([businessId, date])
+}
+
+model StockTransferItem {
+  id         String        @id @default(cuid())
+  transferId String
+  transfer   StockTransfer @relation(fields: [transferId], references: [id], onDelete: Cascade)
+  productId  String
+  product    Product       @relation(fields: [productId], references: [id])
+  quantity   Decimal       @db.Decimal(14, 3)
+}
+
+model ProductBatch {
+  id             String          @id @default(cuid())
+  businessId     String
+  business       Business        @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  productId      String
+  product        Product         @relation(fields: [productId], references: [id], onDelete: Cascade)
+  warehouseId    String?
+  warehouse      Warehouse?      @relation(fields: [warehouseId], references: [id], onDelete: SetNull)
+  purchaseItemId String?
+  purchaseItem   PurchaseItem?   @relation(fields: [purchaseItemId], references: [id], onDelete: SetNull)
+  batchNo        String
+  expiryDate     DateTime?
+  // Remaining quantity in this batch
+  quantity       Decimal         @db.Decimal(14, 3)
+  initialQty     Decimal         @db.Decimal(14, 3)
+  unitCost       Decimal?        @db.Decimal(14, 2)
+  createdAt      DateTime        @default(now())
+  saleItems      SaleItemBatch[]
+
+  @@index([businessId, productId, expiryDate])
+  @@index([businessId, expiryDate])
+}
+
+model SaleItemBatch {
+  id         String       @id @default(cuid())
+  saleItemId String
+  saleItem   SaleItem     @relation(fields: [saleItemId], references: [id], onDelete: Cascade)
+  batchId    String
+  batch      ProductBatch @relation(fields: [batchId], references: [id], onDelete: Cascade)
+  quantity   Decimal      @db.Decimal(14, 3)
+}
+
+enum SerialStatus {
+  IN_STOCK
+  SOLD
+  RETURNED_TO_SUPPLIER
+  DEFECTIVE
+}
+
+model ProductSerial {
+  id             String        @id @default(cuid())
+  businessId     String
+  business       Business      @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  productId      String
+  product        Product       @relation(fields: [productId], references: [id], onDelete: Cascade)
+  serial         String
+  status         SerialStatus  @default(IN_STOCK)
+  warehouseId    String?
+  warehouse      Warehouse?    @relation(fields: [warehouseId], references: [id], onDelete: SetNull)
+  purchaseItemId String?
+  purchaseItem   PurchaseItem? @relation(fields: [purchaseItemId], references: [id], onDelete: SetNull)
+  saleItemId     String?
+  saleItem       SaleItem?     @relation(fields: [saleItemId], references: [id], onDelete: SetNull)
+  soldAt         DateTime?
+  createdAt      DateTime      @default(now())
+  updatedAt      DateTime      @updatedAt
+
+  @@unique([businessId, serial])
+  @@index([businessId, productId, status])
+}
+
+enum AlertSeverity {
+  INFO
+  WARNING
+  CRITICAL
+}
+
+model Alert {
+  id         String        @id @default(cuid())
+  businessId String
+  business   Business      @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  type       String
+  severity   AlertSeverity @default(WARNING)
+  message    String
+  entity     String?
+  entityId   String?
+  userId     String?
+  meta       Json?
+  readAt     DateTime?
+  createdAt  DateTime      @default(now())
+
+  @@index([businessId, createdAt])
+  @@index([businessId, readAt])
+}
+
+model SmsLog {
+  id         String   @id @default(cuid())
+  businessId String
+  business   Business @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  to         String
+  message    String
+  kind       String
+  provider   String
+  delivered  Boolean
+  error      String?
+  customerId String?
+  createdAt  DateTime @default(now())
+
+  @@index([businessId, createdAt])
 }

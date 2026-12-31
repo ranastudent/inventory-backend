@@ -7,7 +7,8 @@ import { bid, requireRole } from "../middleware/auth";
 import { withTx } from "../lib/tx";
 import { logActivity } from "../lib/activity";
 import { pageQuery, paging, zId, zOptText, zPaymentMethod, zQty } from "../lib/validate";
-import { moveStock } from "../services/stock";
+import { loadProducts, moveStock, resolveWarehouse } from "../services/stock";
+import { allocateBatches, issueSerials, restoreSaleBatches, returnSerials } from "../services/tracking";
 import { nextNumber } from "../lib/sequence";
 import { dec, minDec, money, qty, sum } from "../lib/decimal";
 import { parseRange } from "../lib/time";
@@ -15,7 +16,13 @@ import { parseRange } from "../lib/time";
 const itemsSchema = z
   .array(
     z
-      .object({ saleItemId: zId.optional(), purchaseItemId: zId.optional(), productId: zId.optional(), quantity: zQty() })
+      .object({
+        saleItemId: zId.optional(),
+        purchaseItemId: zId.optional(),
+        productId: zId.optional(),
+        quantity: zQty(),
+        serials: z.array(z.string().trim().min(1).max(80)).max(1000).optional()
+      })
       .refine((i) => i.saleItemId || i.purchaseItemId || i.productId, "Each item needs saleItemId/purchaseItemId or productId")
   )
   .min(1)
@@ -80,19 +87,21 @@ function resolveLines<L extends { id: string; productId: string; quantity: Prism
   returned: Map<string, Prisma.Decimal>
 ) {
   const wanted = new Map<string, Prisma.Decimal>();
+  const serials = new Map<string, string[]>();
   for (const r of requested) {
     const line = r[idField] ? lines.find((l) => l.id === r[idField]) : lines.find((l) => l.productId === r.productId);
     if (!line) throw badRequest(`Item not found on the original invoice: ${r[idField] ?? r.productId}`);
     wanted.set(line.id, (wanted.get(line.id) ?? dec(0)).add(qty(r.quantity)));
+    if (r.serials?.length) serials.set(line.id, [...(serials.get(line.id) ?? []), ...r.serials]);
   }
-  const out: { line: L; quantity: Prisma.Decimal }[] = [];
+  const out: { line: L; quantity: Prisma.Decimal; serials: string[]; returnedBefore: Prisma.Decimal }[] = [];
   for (const [id, q] of wanted) {
     const line = lines.find((l) => l.id === id)!;
     const remaining = line.quantity.sub(returned.get(id) ?? 0);
     if (q.greaterThan(remaining)) {
       throw badRequest(`Cannot return ${q} of a line with only ${remaining} returnable`, { lineId: id, returnable: remaining.toString() });
     }
-    out.push({ line, quantity: q });
+    out.push({ line, quantity: q, serials: serials.get(id) ?? [], returnedBefore: returned.get(id) ?? dec(0) });
   }
   return out;
 }
@@ -149,10 +158,19 @@ saleReturnsRouter.post("/", async (req, res) => {
         }
       }
     });
+    const warehouseId = await resolveWarehouse(tx, businessId, sale.warehouseId);
+    const products = await loadProducts(tx, businessId, lines.map((l) => l.line.productId), true);
     for (const l of lines) {
+      const product = products.get(l.line.productId)!;
+      await returnSerials(tx, { businessId, product, quantity: l.quantity, serials: l.serials, saleItemId: l.line.id });
+      if (l.serials.length) {
+        await tx.productSerial.updateMany({ where: { businessId, serial: { in: l.serials } }, data: { warehouseId } });
+      }
+      await restoreSaleBatches(tx, l.line.id, l.returnedBefore, l.quantity);
       await moveStock(tx, {
         businessId,
         productId: l.line.productId,
+        warehouseId,
         delta: l.quantity,
         type: "SALE_RETURN",
         unitCost: l.line.unitCost,
@@ -241,11 +259,22 @@ purchaseReturnsRouter.post("/", async (req, res) => {
         }
       }
     });
+    const warehouseId = await resolveWarehouse(tx, businessId, purchase.warehouseId);
+    const products = await loadProducts(tx, businessId, lines.map((l) => l.line.productId), true);
     for (const l of lines) {
+      const product = products.get(l.line.productId)!;
       // Goods going back must still be in stock
+      let batchId: string | null = null;
+      if (product.trackBatch) {
+        const allocs = await allocateBatches(tx, { businessId, product, quantity: l.quantity, warehouseId, allowExpired: true, onlyPurchaseItemId: l.line.id });
+        if (allocs.length === 1) batchId = allocs[0].batchId;
+      }
+      await issueSerials(tx, { businessId, product, quantity: l.quantity, serials: l.serials, warehouseId, to: "RETURNED_TO_SUPPLIER" });
       await moveStock(tx, {
         businessId,
         productId: l.line.productId,
+        warehouseId,
+        batchId,
         delta: l.quantity.neg(),
         type: "PURCHASE_RETURN",
         unitCost: l.line.unitCost,

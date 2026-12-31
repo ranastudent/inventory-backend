@@ -23,3 +23,10 @@ AI endpoints (`/api/ai/*`) return 503 until a key is configured; everything else
 - [ ] Render → `stocksathi-api` → Environment: set `ANTHROPIC_API_KEY`. (`AI_MODEL_FAST=claude-haiku-5-5` and `AI_MODEL_SMART=claude-sonnet-5-5` are already set.)
 - Each business has a daily AI request limit (default 50, column `Business.aiDailyLimit`).
 - Sonnet requests use Anthropic's server-side refusal fallback (`fallbacks: "default"`), so a declined request is retried on a fallback model automatically.
+- Phase 3 adds `/api/ai/scan-invoice` (photo of a memo → draft purchase, uses the smart model) and AI column mapping for product imports. Imports also work without a key (heuristic mapping or a manual `mapping`).
+
+## SMS gateway (Phase 3, optional)
+Due reminders and SMS are logged but **not sent** by default (`SMS_PROVIDER=log`, free). To send real SMS, open an account with a Bangladeshi gateway (for example BulkSMSBD) and get a sender ID approved, then on Render set either:
+- [ ] `SMS_PROVIDER=bulksmsbd`, `SMS_API_KEY=<key>`, `SMS_SENDER_ID=<approved sender id>`; or
+- [ ] `SMS_PROVIDER=http`, `SMS_API_URL=<gateway URL with {to} and {message} placeholders>`, optional `SMS_API_KEY` (sent as Bearer token) for any other gateway.
+- Automatic reminders run daily at 09:00 Bangladesh time through the GitHub Actions schedule (needs the `CRON_SECRET` repository secret above). Each business controls the interval with `dueReminderDays` in settings (0 turns it off).

@@ -17,7 +17,12 @@ export const settingsSelect = {
   vatPercent: true,
   invoiceFooter: true,
   language: true,
-  aiDailyLimit: true
+  aiDailyLimit: true,
+  defaultWarehouseId: true,
+  dueReminderDays: true,
+  largeAdjustmentValue: true,
+  oddHourStart: true,
+  oddHourEnd: true
 } as const;
 
 settingsRouter.get("/", async (req, res) => {
@@ -30,7 +35,14 @@ const updateSchema = z.object({
   address: zOptText(300),
   vatPercent: zMoney().refine((d) => d.lessThanOrEqualTo(100), "VAT % must be between 0 and 100").optional(),
   invoiceFooter: zOptText(500),
-  language: z.enum(["bn", "en"]).optional()
+  language: z.enum(["bn", "en"]).optional(),
+  /** Days between automatic due-reminder SMS to the same customer; 0 turns them off */
+  dueReminderDays: z.number().int().min(0).max(365).optional(),
+  /** Stock adjustments worth at least this much raise an alert; 0 turns it off */
+  largeAdjustmentValue: zMoney().optional(),
+  /** Odd hours (Bangladesh time, 0-23). Equal values turn the check off */
+  oddHourStart: z.number().int().min(0).max(23).optional(),
+  oddHourEnd: z.number().int().min(0).max(23).optional()
 });
 
 settingsRouter.put("/", requireRole("OWNER"), async (req, res) => {

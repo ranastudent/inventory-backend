@@ -4,6 +4,8 @@ import { HttpError } from "../lib/errors";
 import { getNotifier } from "../lib/notifier";
 import { businessesWithOwner, dailySummaryData, dailySummaryText } from "../services/summaries";
 import { lowStockProducts } from "../services/analytics";
+import { runDueReminders } from "../services/reminders";
+import { runExpiryAlerts } from "../services/expiry";
 
 export const cronRouter = Router();
 
@@ -54,6 +56,9 @@ export const cronJobs: Record<string, CronJob> = {
     return { job: "low-stock", businessesAlerted: results.length, results };
   }
 };
+
+cronJobs["due-reminders"] = () => runDueReminders();
+cronJobs["expiry-alerts"] = () => runExpiryAlerts();
 
 cronRouter.post("/:job", async (req, res) => {
   const job = cronJobs[String(req.params.job)];

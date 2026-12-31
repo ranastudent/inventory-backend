@@ -7,17 +7,28 @@ import { bid } from "../middleware/auth";
 import { withTx } from "../lib/tx";
 import { logActivity } from "../lib/activity";
 import { pageQuery, paging, zId, zMoney, zOptText, zPaymentMethod, zQty } from "../lib/validate";
-import { loadProducts, moveStock } from "../services/stock";
+import { loadProducts, moveStock, resolveWarehouse } from "../services/stock";
+import { allocateBatches, issueSerials } from "../services/tracking";
 import { nextNumber } from "../lib/sequence";
 import { dec, money, sum } from "../lib/decimal";
 import { parseRange } from "../lib/time";
+import { detectAnomalies } from "../services/anomalies";
 
 export const salesRouter = Router();
 
 export const saleCreateSchema = z.object({
   customerId: zId.optional().nullable(),
+  warehouseId: zId.optional().nullable(),
   items: z
-    .array(z.object({ productId: zId, quantity: zQty(), unitPrice: zMoney().optional() }))
+    .array(
+      z.object({
+        productId: zId,
+        quantity: zQty(),
+        unitPrice: zMoney().optional(),
+        batchId: zId.optional().nullable(),
+        serials: z.array(z.string().trim().min(1).max(80)).max(1000).optional()
+      })
+    )
     .min(1)
     .max(500),
   discount: zMoney().optional(),
@@ -37,7 +48,13 @@ const listQuery = pageQuery.extend({
 
 const saleInclude = {
   customer: true,
-  items: { include: { product: { select: { id: true, name: true, sku: true, unit: true, barcode: true } } } }
+  items: {
+    include: {
+      product: { select: { id: true, name: true, sku: true, unit: true, barcode: true } },
+      batches: { include: { batch: { select: { id: true, batchNo: true, expiryDate: true } } } },
+      serials: { select: { serial: true } }
+    }
+  }
 } satisfies Prisma.SaleInclude;
 
 salesRouter.get("/", async (req, res) => {
@@ -86,7 +103,15 @@ export async function createSale(tx: Prisma.TransactionClient, businessId: strin
   const lines = data.items.map((i) => {
     const p = products.get(i.productId)!;
     const unitPrice = i.unitPrice ?? p.salePrice;
-    return { productId: p.id, quantity: i.quantity, unitPrice, unitCost: p.costPrice, total: money(i.quantity.mul(unitPrice)) };
+    return {
+      productId: p.id,
+      quantity: i.quantity,
+      unitPrice,
+      unitCost: p.costPrice,
+      total: money(i.quantity.mul(unitPrice)),
+      batchId: i.batchId ?? null,
+      serials: i.serials
+    };
   });
   const subtotal = money(sum(lines.map((l) => l.total)));
   const discount = money(data.discount ?? 0);
@@ -118,12 +143,14 @@ export async function createSale(tx: Prisma.TransactionClient, businessId: strin
     }
   }
 
+  const warehouseId = await resolveWarehouse(tx, businessId, data.warehouseId);
   const invoiceNo = await nextNumber(tx, businessId, "INV");
   const sale = await tx.sale.create({
     data: {
       businessId,
       invoiceNo,
       customerId: customer?.id ?? null,
+      warehouseId,
       subtotal,
       discount,
       vat,
@@ -133,12 +160,16 @@ export async function createSale(tx: Prisma.TransactionClient, businessId: strin
       costTotal,
       paymentMethod: data.paymentMethod ?? (paid.isZero() ? "DUE" : "CASH"),
       note: data.note ?? null,
-      userId,
-      items: { create: lines }
+      userId
     }
   });
 
   for (const l of lines) {
+    const product = products.get(l.productId)!;
+    const item = await tx.saleItem.create({
+      data: { saleId: sale.id, productId: l.productId, quantity: l.quantity, unitPrice: l.unitPrice, unitCost: l.unitCost, total: l.total }
+    });
+    // Stock check first (conditional decrement), then batch/serial bookkeeping
     await moveStock(tx, {
       businessId,
       productId: l.productId,
@@ -147,8 +178,17 @@ export async function createSale(tx: Prisma.TransactionClient, businessId: strin
       unitCost: l.unitCost,
       refType: "SALE",
       refId: sale.id,
-      userId
+      userId,
+      warehouseId,
+      batchId: l.batchId
     });
+    if (product.trackBatch || l.batchId) {
+      const allocs = await allocateBatches(tx, { businessId, product, quantity: l.quantity, warehouseId, batchId: l.batchId, afterMove: true });
+      if (allocs.length) {
+        await tx.saleItemBatch.createMany({ data: allocs.map((a) => ({ saleItemId: item.id, batchId: a.batchId, quantity: a.quantity })) });
+      }
+    }
+    await issueSerials(tx, { businessId, product, quantity: l.quantity, serials: l.serials, warehouseId, to: "SOLD", saleItemId: item.id });
   }
   if (due.greaterThan(0)) {
     await tx.customer.update({ where: { id: customer!.id }, data: { balanceDue: { increment: due } } });
@@ -162,6 +202,7 @@ salesRouter.post("/", async (req, res) => {
   const businessId = bid(req);
   const sale = await withTx(async (tx) => {
     const s = await createSale(tx, businessId, req.user!.id, data);
+    await detectAnomalies(tx, req, { kind: "sale", entityId: s.id, label: s.invoiceNo, lines: s.items.map((i) => ({ name: i.product.name, unitPrice: i.unitPrice, unitCost: i.unitCost, quantity: i.quantity })) });
     await logActivity(tx, req, "create", "sale", s.id, { invoiceNo: s.invoiceNo, total: s.total.toString(), due: s.due.toString() });
     return s;
   });

@@ -502,3 +502,201 @@ Reorder suggestions (statistical) with an AI explanation. Access: **OWNER,MANAGE
 - Query: `days?, coverDays?, lang?`
 - Response: `/api/reports/reorder response & { explanation, model, approval }`
 - Notes: Quantities come from statistics, the AI only explains. Drafts need human approval
+
+## Phase 3 - Warehouses, batches, variants, serials, SMS, AI scan/import, anomalies
+
+### `GET /api/warehouses`
+
+Warehouses/branches with totals. Access: **any**.
+- Response: `(Warehouse & { isDefault, productCount, units, stockValue })[]`
+- Notes: A default warehouse "Main" is created automatically and holds all stock that existed before. Sales, purchases, adjustments and returns use the default warehouse unless warehouseId is sent
+
+### `POST /api/warehouses`
+
+Create warehouse/branch. Access: **OWNER,MANAGER**.
+- Body: `{ name, address? }`
+- Response: `Warehouse`
+
+### `PUT /api/warehouses/:id`
+
+Rename / deactivate. Access: **OWNER,MANAGER**.
+- Body: `{ name?, address?, active? }`
+- Response: `Warehouse`
+- Notes: 400 when deactivating the default warehouse or one that still holds stock
+
+### `POST /api/warehouses/:id/default`
+
+Make this the default warehouse. Access: **OWNER**.
+- Response: `Warehouse & { isDefault: true }`
+
+### `GET /api/warehouses/:id/stock`
+
+Stock held in one warehouse. Access: **any**.
+
+- Query: `q?, page?=1, pageSize?=20 (max 200)`
+- Response: `{ warehouse, items: (Product & { quantity })[], total, page, pageSize }`
+
+### `GET /api/products/:id/stock`
+
+Per-warehouse stock, batches and serial count of a product. Access: **any**.
+- Response: `{ productId, name, total, warehouses: { warehouseId, name, active, quantity }[], batches: { id, batchNo, expiryDate, quantity, warehouseId }[], serialsInStock? }`
+
+### `GET /api/transfers`
+
+Stock transfers. Access: **OWNER,MANAGER**.
+
+- Query: `from?, to?, warehouseId?, page?=1, pageSize?=20 (max 200)`
+- Response: `{ items: Transfer[], total, page, pageSize }`
+
+### `GET /api/transfers/:id`
+
+Transfer detail. Access: **OWNER,MANAGER**.
+- Response: `Transfer & { fromWarehouse, toWarehouse, items[] }`
+
+### `POST /api/transfers`
+
+Move stock between warehouses (TRF-000001). Access: **OWNER,MANAGER**.
+- Body: `{ fromWarehouseId, toWarehouseId, date?, note?, items: { productId, quantity, serials?: string[] }[] }`
+- Response: `Transfer`
+- Notes: Writes TRANSFER_OUT + TRANSFER_IN movements; batches move first-expiry-first; serial-tracked products need their serials. 400 if the source lacks stock
+
+### `POST /api/products`
+
+Product create gains tracking and opening-stock placement. Access: **OWNER,MANAGER**.
+- Body: `Phase 1 fields + { trackBatch?, trackSerial?, warehouseId?, batchNo?, expiryDate?, serials?: string[] }`
+- Response: `Product`
+- Notes: trackBatch: stock is kept in batches with expiry dates. trackSerial: every unit needs a unique serial/IMEI (quantity must be whole and equal the number of serials). The same flags are accepted on PUT; trackSerial can only be turned on while stock is 0
+
+### `POST /api/products/:id/adjust`
+
+Adjustment gains warehouse, batch and serials. Access: **OWNER,MANAGER**.
+- Body: `{ quantity (signed), note?, warehouseId?, batchId? (negative only), batchNo?, expiryDate? (positive only), serials? }`
+- Response: `{ product, movement }`
+- Notes: Negative adjustments of serial-tracked products mark the serials DEFECTIVE. Large adjustments raise a LARGE_ADJUSTMENT alert
+
+### `POST /api/purchases`
+
+Purchase gains warehouse, batches and serials. Access: **OWNER,MANAGER**.
+- Body: `Phase 1 body + { warehouseId?, items[].batchNo?, items[].expiryDate?, items[].serials? }`
+- Response: `Purchase (items include batches and serials)`
+- Notes: Each line of a trackBatch product creates a batch (batchNo defaults to the invoice number)
+
+### `POST /api/sales`
+
+Sale gains warehouse, batch choice and serials. Access: **any**.
+- Body: `Phase 1 body + { warehouseId?, items[].batchId?, items[].serials? }`
+- Response: `Sale (items[].batches: { quantity, batch: { batchNo, expiryDate } }[], items[].serials)`
+- Notes: Batches are picked first-expiry-first-out; expired batches are never sold (400 explains how many units are expired). Selling below cost raises a SALE_BELOW_COST alert
+
+### `POST /api/sale-returns`
+
+Returns gain serials. Access: **any**.
+- Body: `items[].serials? (required for serial-tracked products)`
+- Response: `SaleReturn`
+- Notes: Units go back to the sale's warehouse and the batches they were sold from. The same applies to /api/purchase-returns (serials become RETURNED_TO_SUPPLIER)
+
+### `GET /api/products/:id/variants`
+
+Variants of a base product. Access: **any**.
+- Response: `{ parent: Product, totalStock, variants: Product[] }`
+
+### `POST /api/products/:id/variants`
+
+Add a size/colour variant (a product of its own with parentId). Access: **OWNER,MANAGER**.
+- Body: `{ attributes: { size?: 'M', colour?: 'Red', ... }, name?, sku?, barcode?, costPrice?, salePrice?, reorderLevel?, openingStock?, warehouseId?, batchNo?, expiryDate?, serials? }`
+- Response: `Product & { parentId, attributes }`
+- Notes: Name defaults to "Parent (M, Red)", SKU to PARENTSKU-M-RED; prices and category come from the parent. 400 for duplicate attributes. GET /api/products accepts parentId= and baseOnly=true
+
+### `GET /api/batches`
+
+Batches. Access: **any**.
+
+- Query: `productId?, warehouseId?, inStock?=true, page?=1, pageSize?=20 (max 200)`
+- Response: `{ items: Batch & { product, warehouse }[], total, page, pageSize }`
+
+### `GET /api/batches/near-expiry`
+
+Batches in stock that expire within N days (or already expired). Access: **any**.
+
+- Query: `days?=30`
+- Response: `{ days, count, expiredCount, items: (Batch & { product, daysLeft, expired })[] }`
+
+### `GET /api/serials`
+
+Serial/IMEI numbers. Access: **any**.
+
+- Query: `q?, productId?, status? = IN_STOCK|SOLD|RETURNED_TO_SUPPLIER|DEFECTIVE, page?=1, pageSize?=20 (max 200)`
+- Response: `{ items: Serial & { product, warehouse }[], total, page, pageSize }`
+
+### `GET /api/serials/:serial`
+
+Warranty check: history of one serial/IMEI. Access: **any**.
+- Response: `{ serial, status, product, warehouse, soldAt, purchase: { invoiceNo, date, supplier } | null, sale: { invoiceNo, date, customer, unitPrice } | null }`
+
+### `GET /api/alerts`
+
+Anomaly and expiry alerts. Access: **OWNER,MANAGER**.
+
+- Query: `unread?=true, type?, severity?=INFO|WARNING|CRITICAL, page?=1, pageSize?=20 (max 200)`
+- Response: `{ items: Alert[], total, unread, page, pageSize }`
+- Notes: Types: SALE_BELOW_COST, LARGE_ADJUSTMENT, ODD_HOUR_ACTIVITY, NEAR_EXPIRY, EXPIRED_STOCK. Thresholds are in settings
+
+### `POST /api/alerts/:id/read`
+
+Mark one alert read. Access: **OWNER,MANAGER**.
+- Response: `Alert`
+
+### `POST /api/alerts/read-all`
+
+Mark all alerts read. Access: **OWNER,MANAGER**.
+- Response: `{ updated }`
+
+### `POST /api/sms/due-reminder/:customerId`
+
+Send a due-reminder SMS to one customer now. Access: **OWNER,MANAGER**.
+- Response: `SmsLog { to, message, provider, delivered, error }`
+- Notes: SMS goes through the configured gateway; in the default log mode nothing is sent but the message is logged
+
+### `GET /api/sms/logs`
+
+SMS history. Access: **OWNER,MANAGER**.
+
+- Query: `customerId?, page?=1, pageSize?=20 (max 200)`
+- Response: `{ items: SmsLog[], total, page, pageSize }`
+
+### `PUT /api/settings`
+
+Settings gain reminder and alert thresholds. Access: **OWNER**.
+- Body: `{ dueReminderDays? (0 = off, default 7), largeAdjustmentValue? (৳, 0 = off, default 5000), oddHourStart?, oddHourEnd? (0-23 Bangladesh time, default 23-6) }`
+- Response: `Settings (also includes defaultWarehouseId)`
+
+### `POST /api/cron/due-reminders`
+
+Automatic due reminders: SMS each customer with due at most once every dueReminderDays. Access: **cron**.
+- Response: `{ job, businesses, results }`
+
+### `POST /api/cron/expiry-alerts`
+
+Create NEAR_EXPIRY / EXPIRED_STOCK alerts (one per batch per week). Access: **cron**.
+- Response: `{ job, businesses, results }`
+
+### `POST /api/ai/scan-invoice`
+
+Read a photo of a purchase invoice/memo into a draft purchase. Access: **OWNER,MANAGER**.
+- Body: `{ image: base64 (jpeg/png/webp), mediaType?, supplierId? }`
+- Response: `{ scanned, supplier, lines: { scannedName, quantity, unitCost, match: { productId, name, score } | null }[], warnings, draft, requiresApproval: true }`
+- Notes: Saves nothing. After the user checks it, send `draft` to POST /api/purchases. 422 if the image is not a readable memo
+
+### `POST /api/import/products/preview`
+
+Preview a CSV/Excel product import. Access: **OWNER,MANAGER**.
+- Body: `{ csv?: text, file?: base64 (.xlsx or .csv), filename?, mapping?: { name: 'Header', costPrice: 'Header', ... }, useAi? }`
+- Response: `{ headers, mapping, mappedBy: 'heuristic'|'ai'|'manual', rows: { row, name, ..., status: 'new'|'duplicate'|'error', errors, duplicateOf? }[], summary }`
+- Notes: Columns are matched by name (English and Bangla headers; Bangla digits are understood). When headers are unclear and AI is configured, the AI proposes the mapping. Fields: name, sku, barcode, category, unit, costPrice, salePrice, stock, reorderLevel. Duplicates: same barcode, SKU or name, or repeated in the file. Max 2000 rows
+
+### `POST /api/import/products/commit`
+
+Import the products. Access: **OWNER,MANAGER**.
+- Body: `preview body + { onDuplicate?: 'skip'|'update' (default skip), warehouseId? }`
+- Response: `{ created, updated, skipped, summary, mappedBy }`
+- Notes: Missing categories are created; stock becomes an OPENING movement. Rows with errors are skipped

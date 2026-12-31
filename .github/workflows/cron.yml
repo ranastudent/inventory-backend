@@ -6,7 +6,7 @@ name: Scheduled jobs
 on:
   schedule:
     - cron: "0 15 * * *" # 21:00 Bangladesh time: daily summary
-    - cron: "0 3 * * *" # 09:00 Bangladesh time: low stock (and later: due reminders, expiry alerts)
+    - cron: "0 3 * * *" # 09:00 Bangladesh time: low stock , due reminders, expiry alerts
   workflow_dispatch:
     inputs:
       job:

@@ -201,6 +201,99 @@ export const endpoints: Endpoint[] = [
   {
     method: "GET", path: "/api/ai/reorder-suggestions", phase: 2, access: "OWNER,MANAGER", summary: "Reorder suggestions (statistical) with an AI explanation", query: "days?, coverDays?, lang?",
     response: "/api/reports/reorder response & { explanation, model, approval }", notes: "Quantities come from statistics, the AI only explains. Drafts need human approval"
+  },
+
+  // ---- Phase 3 ----
+  {
+    method: "GET", path: "/api/warehouses", phase: 3, access: "any", summary: "Warehouses/branches with totals",
+    response: "(Warehouse & { isDefault, productCount, units, stockValue })[]",
+    notes: "A default warehouse \"Main\" is created automatically and holds all stock that existed before. Sales, purchases, adjustments and returns use the default warehouse unless warehouseId is sent"
+  },
+  { method: "POST", path: "/api/warehouses", phase: 3, access: "OWNER,MANAGER", summary: "Create warehouse/branch", body: "{ name, address? }", response: "Warehouse" },
+  { method: "PUT", path: "/api/warehouses/:id", phase: 3, access: "OWNER,MANAGER", summary: "Rename / deactivate", body: "{ name?, address?, active? }", response: "Warehouse", notes: "400 when deactivating the default warehouse or one that still holds stock" },
+  { method: "POST", path: "/api/warehouses/:id/default", phase: 3, access: "OWNER", summary: "Make this the default warehouse", response: "Warehouse & { isDefault: true }" },
+  { method: "GET", path: "/api/warehouses/:id/stock", phase: 3, access: "any", summary: "Stock held in one warehouse", query: `q?, ${page}`, response: "{ warehouse, items: (Product & { quantity })[], total, page, pageSize }" },
+  {
+    method: "GET", path: "/api/products/:id/stock", phase: 3, access: "any", summary: "Per-warehouse stock, batches and serial count of a product",
+    response: "{ productId, name, total, warehouses: { warehouseId, name, active, quantity }[], batches: { id, batchNo, expiryDate, quantity, warehouseId }[], serialsInStock? }"
+  },
+  { method: "GET", path: "/api/transfers", phase: 3, access: "OWNER,MANAGER", summary: "Stock transfers", query: `from?, to?, warehouseId?, ${page}`, response: list("Transfer") },
+  { method: "GET", path: "/api/transfers/:id", phase: 3, access: "OWNER,MANAGER", summary: "Transfer detail", response: "Transfer & { fromWarehouse, toWarehouse, items[] }" },
+  {
+    method: "POST", path: "/api/transfers", phase: 3, access: "OWNER,MANAGER", summary: "Move stock between warehouses (TRF-000001)",
+    body: "{ fromWarehouseId, toWarehouseId, date?, note?, items: { productId, quantity, serials?: string[] }[] }", response: "Transfer",
+    notes: "Writes TRANSFER_OUT + TRANSFER_IN movements; batches move first-expiry-first; serial-tracked products need their serials. 400 if the source lacks stock"
+  },
+  {
+    method: "POST", path: "/api/products", phase: 3, access: "OWNER,MANAGER", summary: "Product create gains tracking and opening-stock placement",
+    body: "Phase 1 fields + { trackBatch?, trackSerial?, warehouseId?, batchNo?, expiryDate?, serials?: string[] }", response: "Product",
+    notes: "trackBatch: stock is kept in batches with expiry dates. trackSerial: every unit needs a unique serial/IMEI (quantity must be whole and equal the number of serials). The same flags are accepted on PUT; trackSerial can only be turned on while stock is 0"
+  },
+  {
+    method: "POST", path: "/api/products/:id/adjust", phase: 3, access: "OWNER,MANAGER", summary: "Adjustment gains warehouse, batch and serials",
+    body: "{ quantity (signed), note?, warehouseId?, batchId? (negative only), batchNo?, expiryDate? (positive only), serials? }", response: "{ product, movement }",
+    notes: "Negative adjustments of serial-tracked products mark the serials DEFECTIVE. Large adjustments raise a LARGE_ADJUSTMENT alert"
+  },
+  {
+    method: "POST", path: "/api/purchases", phase: 3, access: "OWNER,MANAGER", summary: "Purchase gains warehouse, batches and serials",
+    body: "Phase 1 body + { warehouseId?, items[].batchNo?, items[].expiryDate?, items[].serials? }", response: "Purchase (items include batches and serials)",
+    notes: "Each line of a trackBatch product creates a batch (batchNo defaults to the invoice number)"
+  },
+  {
+    method: "POST", path: "/api/sales", phase: 3, access: "any", summary: "Sale gains warehouse, batch choice and serials",
+    body: "Phase 1 body + { warehouseId?, items[].batchId?, items[].serials? }", response: "Sale (items[].batches: { quantity, batch: { batchNo, expiryDate } }[], items[].serials)",
+    notes: "Batches are picked first-expiry-first-out; expired batches are never sold (400 explains how many units are expired). Selling below cost raises a SALE_BELOW_COST alert"
+  },
+  {
+    method: "POST", path: "/api/sale-returns", phase: 3, access: "any", summary: "Returns gain serials", body: "items[].serials? (required for serial-tracked products)",
+    response: "SaleReturn", notes: "Units go back to the sale's warehouse and the batches they were sold from. The same applies to /api/purchase-returns (serials become RETURNED_TO_SUPPLIER)"
+  },
+  { method: "GET", path: "/api/products/:id/variants", phase: 3, access: "any", summary: "Variants of a base product", response: "{ parent: Product, totalStock, variants: Product[] }" },
+  {
+    method: "POST", path: "/api/products/:id/variants", phase: 3, access: "OWNER,MANAGER", summary: "Add a size/colour variant (a product of its own with parentId)",
+    body: "{ attributes: { size?: 'M', colour?: 'Red', ... }, name?, sku?, barcode?, costPrice?, salePrice?, reorderLevel?, openingStock?, warehouseId?, batchNo?, expiryDate?, serials? }",
+    response: "Product & { parentId, attributes }",
+    notes: "Name defaults to \"Parent (M, Red)\", SKU to PARENTSKU-M-RED; prices and category come from the parent. 400 for duplicate attributes. GET /api/products accepts parentId= and baseOnly=true"
+  },
+  { method: "GET", path: "/api/batches", phase: 3, access: "any", summary: "Batches", query: `productId?, warehouseId?, inStock?=true, ${page}`, response: list("Batch & { product, warehouse }") },
+  { method: "GET", path: "/api/batches/near-expiry", phase: 3, access: "any", summary: "Batches in stock that expire within N days (or already expired)", query: "days?=30", response: "{ days, count, expiredCount, items: (Batch & { product, daysLeft, expired })[] }" },
+  { method: "GET", path: "/api/serials", phase: 3, access: "any", summary: "Serial/IMEI numbers", query: `q?, productId?, status? = IN_STOCK|SOLD|RETURNED_TO_SUPPLIER|DEFECTIVE, ${page}`, response: list("Serial & { product, warehouse }") },
+  { method: "GET", path: "/api/serials/:serial", phase: 3, access: "any", summary: "Warranty check: history of one serial/IMEI", response: "{ serial, status, product, warehouse, soldAt, purchase: { invoiceNo, date, supplier } | null, sale: { invoiceNo, date, customer, unitPrice } | null }" },
+  {
+    method: "GET", path: "/api/alerts", phase: 3, access: "OWNER,MANAGER", summary: "Anomaly and expiry alerts", query: `unread?=true, type?, severity?=INFO|WARNING|CRITICAL, ${page}`,
+    response: "{ items: Alert[], total, unread, page, pageSize }",
+    notes: "Types: SALE_BELOW_COST, LARGE_ADJUSTMENT, ODD_HOUR_ACTIVITY, NEAR_EXPIRY, EXPIRED_STOCK. Thresholds are in settings"
+  },
+  { method: "POST", path: "/api/alerts/:id/read", phase: 3, access: "OWNER,MANAGER", summary: "Mark one alert read", response: "Alert" },
+  { method: "POST", path: "/api/alerts/read-all", phase: 3, access: "OWNER,MANAGER", summary: "Mark all alerts read", response: "{ updated }" },
+  {
+    method: "POST", path: "/api/sms/due-reminder/:customerId", phase: 3, access: "OWNER,MANAGER", summary: "Send a due-reminder SMS to one customer now",
+    response: "SmsLog { to, message, provider, delivered, error }", notes: "SMS goes through the configured gateway; in the default log mode nothing is sent but the message is logged"
+  },
+  { method: "GET", path: "/api/sms/logs", phase: 3, access: "OWNER,MANAGER", summary: "SMS history", query: `customerId?, ${page}`, response: list("SmsLog") },
+  {
+    method: "PUT", path: "/api/settings", phase: 3, access: "OWNER", summary: "Settings gain reminder and alert thresholds",
+    body: "{ dueReminderDays? (0 = off, default 7), largeAdjustmentValue? (৳, 0 = off, default 5000), oddHourStart?, oddHourEnd? (0-23 Bangladesh time, default 23-6) }",
+    response: "Settings (also includes defaultWarehouseId)"
+  },
+  { method: "POST", path: "/api/cron/due-reminders", phase: 3, access: "cron", summary: "Automatic due reminders: SMS each customer with due at most once every dueReminderDays", response: "{ job, businesses, results }" },
+  { method: "POST", path: "/api/cron/expiry-alerts", phase: 3, access: "cron", summary: "Create NEAR_EXPIRY / EXPIRED_STOCK alerts (one per batch per week)", response: "{ job, businesses, results }" },
+  {
+    method: "POST", path: "/api/ai/scan-invoice", phase: 3, access: "OWNER,MANAGER", summary: "Read a photo of a purchase invoice/memo into a draft purchase",
+    body: "{ image: base64 (jpeg/png/webp), mediaType?, supplierId? }",
+    response: "{ scanned, supplier, lines: { scannedName, quantity, unitCost, match: { productId, name, score } | null }[], warnings, draft, requiresApproval: true }",
+    notes: "Saves nothing. After the user checks it, send `draft` to POST /api/purchases. 422 if the image is not a readable memo"
+  },
+  {
+    method: "POST", path: "/api/import/products/preview", phase: 3, access: "OWNER,MANAGER", summary: "Preview a CSV/Excel product import",
+    body: "{ csv?: text, file?: base64 (.xlsx or .csv), filename?, mapping?: { name: 'Header', costPrice: 'Header', ... }, useAi? }",
+    response: "{ headers, mapping, mappedBy: 'heuristic'|'ai'|'manual', rows: { row, name, ..., status: 'new'|'duplicate'|'error', errors, duplicateOf? }[], summary }",
+    notes: "Columns are matched by name (English and Bangla headers; Bangla digits are understood). When headers are unclear and AI is configured, the AI proposes the mapping. Fields: name, sku, barcode, category, unit, costPrice, salePrice, stock, reorderLevel. Duplicates: same barcode, SKU or name, or repeated in the file. Max 2000 rows"
+  },
+  {
+    method: "POST", path: "/api/import/products/commit", phase: 3, access: "OWNER,MANAGER", summary: "Import the products",
+    body: "preview body + { onDuplicate?: 'skip'|'update' (default skip), warehouseId? }", response: "{ created, updated, skipped, summary, mappedBy }",
+    notes: "Missing categories are created; stock becomes an OPENING movement. Rows with errors are skipped"
   }
 ];
 
