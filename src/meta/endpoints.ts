@@ -294,6 +294,81 @@ export const endpoints: Endpoint[] = [
     method: "POST", path: "/api/import/products/commit", phase: 3, access: "OWNER,MANAGER", summary: "Import the products",
     body: "preview body + { onDuplicate?: 'skip'|'update' (default skip), warehouseId? }", response: "{ created, updated, skipped, summary, mappedBy }",
     notes: "Missing categories are created; stock becomes an OPENING movement. Rows with errors are skipped"
+  },
+
+  // ---- Phase 4 ----
+  { method: "GET", path: "/api/plans", phase: 4, access: "public", summary: "Plan catalogue (FREE / BASIC / PRO) with prices and limits", response: "{ id, name, priceBdtPerMonth, limits: { products, users, warehouses, salesPerMonth, aiPerDay, smsPerMonth, shipmentsPerMonth, chatMessagesPerMonth } }[] (null = unlimited)" },
+  {
+    method: "GET", path: "/api/plan", phase: 4, access: "any", summary: "This business's plan, limits and current usage",
+    response: "{ plan, effectivePlan, planExpiresAt, expired, limits, usage: { products, users, warehouses, salesPerMonth, smsPerMonth, shipmentsPerMonth, chatMessagesPerMonth, aiToday }, upgradeContact }",
+    notes: "Going over a limit returns 402 { error, details: { plan, limit, used, key } }. An expired paid plan falls back to FREE limits. A suspended business gets 403 on every business route"
+  },
+  { method: "GET", path: "/api/admin/stats", phase: 4, access: "superadmin", summary: "Platform totals", response: "{ businesses, suspended, users, salesThisMonth, activeLast7Days, byPlan, payingBusinesses, estimatedMrrBdt }", notes: "Super admins are the users whose e-mail is in the SUPERADMIN_EMAILS server variable; everyone else gets 403" },
+  { method: "GET", path: "/api/admin/businesses", phase: 4, access: "superadmin", summary: "All businesses", query: `q? (name or user e-mail), plan?, suspended?=true|false, ${page}`, response: list("{ id, name, plan, effectivePlan, planExpiresAt, suspended, owner: { name, email }, counts: { users, products, sales } }") },
+  { method: "GET", path: "/api/admin/businesses/:id", phase: 4, access: "superadmin", summary: "Business detail with usage", response: "Business & { users[], effectivePlan, limits, usage }" },
+  { method: "PUT", path: "/api/admin/businesses/:id", phase: 4, access: "superadmin", summary: "Change plan, expiry, suspension or AI limit", body: "{ plan?: FREE|BASIC|PRO, planExpiresAt?: ISO date | null, suspended?, aiDailyLimit? }", response: "Business & { effectivePlan, limits }" },
+
+  { method: "GET", path: "/api/couriers", phase: 4, access: "any", summary: "Courier providers and whether this business uses them live or in mock mode", response: "{ id: 'steadfast'|'pathao', name, mode: 'live'|'mock', credentialFields, updatedAt }[]" },
+  {
+    method: "PUT", path: "/api/couriers/:provider", phase: 4, access: "OWNER", summary: "Save courier API credentials (switches that provider to live mode)",
+    body: "steadfast: { apiKey, secretKey, baseUrl? }; pathao: { clientId, clientSecret, username, password, storeId, baseUrl? }", response: "{ id, name, mode: 'live' }",
+    notes: "Credentials are never returned. DELETE /api/couriers/:provider removes them (back to mock mode)"
+  },
+  {
+    method: "POST", path: "/api/shipments", phase: 4, access: "OWNER,MANAGER", summary: "Book a courier consignment (order → consignment)",
+    body: "{ provider: 'steadfast'|'pathao', saleId?, recipientName?, recipientPhone?, recipientAddress, codAmount?, note? }",
+    response: "Shipment { id, provider, mock, consignmentId, trackingCode, status, providerStatus, recipient*, codAmount, charge, events[] }",
+    notes: "With saleId, name/phone default to the sale's customer and codAmount to the sale's due. 409 if the sale already has an active shipment. Mock mode (no credentials) needs no network: each refresh moves the status one step"
+  },
+  { method: "GET", path: "/api/shipments", phase: 4, access: "any", summary: "Shipments", query: `status? = PENDING|PICKED_UP|IN_TRANSIT|DELIVERED|RETURNED|CANCELLED, provider?, saleId?, ${page}`, response: list("Shipment & { sale }") },
+  { method: "GET", path: "/api/shipments/:id", phase: 4, access: "any", summary: "Shipment with status history", response: "Shipment" },
+  { method: "POST", path: "/api/shipments/:id/refresh", phase: 4, access: "any", summary: "Fetch the latest status from the courier", response: "Shipment" },
+  { method: "POST", path: "/api/shipments/:id/cancel", phase: 4, access: "OWNER,MANAGER", summary: "Cancel a shipment that is not picked up yet", response: "Shipment" },
+  { method: "POST", path: "/api/webhooks/courier/:provider", phase: 4, access: "webhook", summary: "Courier status push", body: "{ consignment_id, status } (Steadfast) or { consignment_id, order_status } (Pathao)", response: "{ received, matched, status }", notes: "Requires `Authorization: Bearer <COURIER_WEBHOOK_SECRET>` (or x-webhook-secret); 503 when the server has no secret" },
+
+  {
+    method: "GET", path: "/api/chatbot/settings", phase: 4, access: "OWNER,MANAGER", summary: "Chatbot settings and the URLs to paste into Meta / the website",
+    response: "{ enabled, greeting, channelKey, verifyToken, messengerConfigured, whatsappConfigured, urls: { messengerWebhook, whatsappWebhook, webChat } }"
+  },
+  { method: "PUT", path: "/api/chatbot/settings", phase: 4, access: "OWNER", summary: "Update chatbot settings", body: "{ enabled?, greeting?, messengerPageToken?, whatsappToken?, whatsappPhoneNumberId?, regenerateKey? }", response: "settings", notes: "Tokens are write-only. Without tokens replies are stored but not delivered (log mode)" },
+  { method: "GET", path: "/api/chatbot/conversations", phase: 4, access: "any", summary: "Chat inbox", query: `handoff?=true|false, channel?=WEB|MESSENGER|WHATSAPP, ${page}`, response: list("Conversation & { lastMessage, _count: { orderRequests } }") },
+  { method: "GET", path: "/api/chatbot/conversations/:id", phase: 4, access: "any", summary: "Conversation with messages and its order requests", response: "Conversation & { messages: { direction, sender: customer|bot|staff, text, createdAt }[], orderRequests[] }" },
+  { method: "POST", path: "/api/chatbot/conversations/:id/reply", phase: 4, access: "any", summary: "Reply as the shop (keeps the bot quiet unless release=true)", body: "{ text, release? }", response: "{ delivered, error, handoff }" },
+  { method: "POST", path: "/api/chatbot/conversations/:id/release", phase: 4, access: "any", summary: "Hand the conversation back to the bot", response: "Conversation" },
+  { method: "GET", path: "/api/order-requests", phase: 4, access: "any", summary: "Orders customers placed through the chatbot", query: `status?=PENDING|CONFIRMED|REJECTED, ${page}`, response: list("OrderRequest { source, customerName, phone, address, items: { productId, name, quantity, unitPrice, inStock }[], estimatedTotal, status, saleId }") },
+  { method: "GET", path: "/api/order-requests/:id", phase: 4, access: "any", summary: "Order request", response: "OrderRequest" },
+  {
+    method: "POST", path: "/api/order-requests/:id/confirm", phase: 4, access: "OWNER,MANAGER", summary: "Confirm: creates the sale (and the customer from the phone number)",
+    body: "{ items?: { productId, quantity, unitPrice? }[] (override), customerId?, paid?, paymentMethod?, discount?, note?, notifyCustomer?=true }", response: "{ orderRequestId, status, sale, notified }",
+    notes: "paid defaults to the full total, send paid: 0 for cash-on-delivery due. Then book delivery with POST /api/shipments { saleId }"
+  },
+  { method: "POST", path: "/api/order-requests/:id/reject", phase: 4, access: "OWNER,MANAGER", summary: "Reject (the customer is told)", body: "{ reason?, notifyCustomer?=true }", response: "OrderRequest" },
+  { method: "GET", path: "/api/public/chat/:key", phase: 4, access: "public", summary: "Website chat widget: shop name and status", response: "{ shop, enabled, greeting }" },
+  {
+    method: "POST", path: "/api/public/chat/:key", phase: 4, access: "public", summary: "Website chat widget: send a customer message",
+    body: "{ sessionId (8-100 chars, random per visitor), message, name?, phone? }", response: "{ reply: string | null, intent, handoff }",
+    notes: "Intents: greeting, product (price + stock from live data, never cost), order (creates an order request, then asks for phone/address), order_details, handoff (a person takes over; the bot stays silent), ai (free-form answer when AI is configured), unknown. reply is null while a person handles the chat"
+  },
+  { method: "GET", path: "/api/public/chat/:key/messages", phase: 4, access: "public", summary: "Website chat widget: poll for replies typed by the shop", query: "sessionId, after? (ISO time)", response: "{ handoff, messages: { direction, sender, text, createdAt }[] }" },
+  { method: "GET", path: "/api/webhooks/messenger/:key", phase: 4, access: "webhook", summary: "Meta webhook verification (also /api/webhooks/whatsapp/:key)", query: "hub.mode=subscribe, hub.verify_token, hub.challenge", response: "hub.challenge as text, or 403" },
+  {
+    method: "POST", path: "/api/webhooks/messenger/:key", phase: 4, access: "webhook", summary: "Messenger messages in (WhatsApp Cloud API: POST /api/webhooks/whatsapp/:key)",
+    body: "Meta webhook payload", response: "{ received, handled }", notes: "When META_APP_SECRET is set on the server, X-Hub-Signature-256 is verified (401 if wrong)"
+  },
+
+  {
+    method: "POST", path: "/api/voice/draft-sale", phase: 4, access: "any", summary: "Transcribed voice (Bangla/English) → draft sale",
+    body: "{ text, useAi? }", response: "{ text, parsedBy: 'heuristic'|'ai', customer, items: { productId, name, unit, quantity, unitPrice, heard, score }[], payment: { mode: due|cash|partial|null, amount, method }, unmatched, warnings, estimatedSubtotal, draft, requiresApproval: true }",
+    notes: "Speech-to-text runs on the phone; send the text. Understands Bangla digits and number words (দুই, দেড়, আধা...), units (কেজি, লিটার, টা, গ্রাম, ডজন), the customer (\"রহিমকে\") and payment (বাকি, নগদ, বিকাশ, \"২০০ টাকা দিয়েছে\"). Saves nothing: send `draft` to POST /api/sales after review. 422 if no product is recognised"
+  },
+  {
+    method: "GET", path: "/api/forecast", phase: 4, access: "any", summary: "Demand forecast for the best-selling products", query: "history?=56 (days, 14-365), horizon?=14 (1-90), limit?=20",
+    response: "{ history, horizon, items: { product, method, level, trend, trendPerDay, seasonality: { Sun..Sat }, total, daysOfCover, stockoutDate }[], stockoutSoon[] }"
+  },
+  {
+    method: "GET", path: "/api/forecast/products/:id", phase: 4, access: "any", summary: "Daily forecast for one product", query: "history?, horizon?",
+    response: "{ product, history: { date, units }[], days: { date, units, low, high }[] (80% band), level, trend, seasonality, total, daysOfCover, stockoutDate }",
+    notes: "14-day moving average with a damped trend and Bangladesh weekday seasonality (needs 2+ weeks of sales)"
   }
 ];
 
@@ -303,7 +378,7 @@ export const conventions = [
   "Money and quantities are returned as Decimal STRINGS (e.g. \"120.50\", \"3.000\"). Send them as numbers or numeric strings.",
   "Dates are ISO-8601 UTC strings. `from`/`to` query values accept YYYY-MM-DD, interpreted as Bangladesh (UTC+6) calendar days; `to` is inclusive.",
   "Lists return { items, total, page, pageSize } unless noted.",
-  "Errors: { error: string, details?: any } with 400 (validation/business rule), 401, 403 (role), 404, 409 (duplicate), 429 (limit), 503 (feature not configured).",
+  "Errors: { error: string, details?: any } with 400 (validation/business rule), 401, 402 (plan limit), 403 (role or suspended), 404, 409 (duplicate), 422 (AI could not read the input), 429 (daily AI limit), 503 (feature not configured).",
   "Roles: OWNER > MANAGER > STAFF. STAFF responses never include cost/profit fields (costPrice, unitCost, costTotal, profit, stockValue, ...).",
   "PaymentMethod: CASH | BKASH | NAGAD | CARD | BANK | DUE. MovementType: OPENING | PURCHASE | SALE | ADJUSTMENT | SALE_RETURN | PURCHASE_RETURN | TRANSFER_IN | TRANSFER_OUT."
 ];

@@ -9,6 +9,9 @@ import { authRouter } from "./routes/auth";
 import { apiRouter } from "./routes";
 import { metaRouter } from "./routes/meta";
 import { cronRouter } from "./routes/cron";
+import { publicPlansRouter } from "./routes/plan";
+import { adminRouter } from "./routes/admin";
+import { publicChatRouter, webhooksRouter } from "./routes/chatbot";
 
 export function createApp() {
   const app = express();
@@ -24,7 +27,15 @@ export function createApp() {
       credentials: true
     })
   );
-  app.use(express.json({ limit: "10mb" }));
+  app.use(
+    express.json({
+      limit: "10mb",
+      // Webhook signatures (Meta X-Hub-Signature-256) are computed over the raw bytes
+      verify: (req, _res, buf) => {
+        (req as unknown as { rawBody?: Buffer }).rawBody = buf;
+      }
+    })
+  );
   if (env.nodeEnv !== "test") app.use(morgan("tiny"));
 
   app.get("/", (_req, res) => res.json({ name: "Inventory Management API", status: "ok" }));
@@ -45,6 +56,10 @@ export function createApp() {
   // Public routes first: apiRouter requires auth for everything else under /api
   app.use("/api/meta", metaRouter);
   app.use("/api/cron", cronRouter);
+  app.use("/api/plans", publicPlansRouter);
+  app.use("/api/admin", adminRouter);
+  app.use("/api/webhooks", webhooksRouter);
+  app.use("/api/public", publicChatRouter);
   app.use("/api/auth", authRouter);
   app.use("/api", apiRouter);
 

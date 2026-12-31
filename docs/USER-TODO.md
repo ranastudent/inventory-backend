@@ -30,3 +30,21 @@ Due reminders and SMS are logged but **not sent** by default (`SMS_PROVIDER=log`
 - [ ] `SMS_PROVIDER=bulksmsbd`, `SMS_API_KEY=<key>`, `SMS_SENDER_ID=<approved sender id>`; or
 - [ ] `SMS_PROVIDER=http`, `SMS_API_URL=<gateway URL with {to} and {message} placeholders>`, optional `SMS_API_KEY` (sent as Bearer token) for any other gateway.
 - Automatic reminders run daily at 09:00 Bangladesh time through the GitHub Actions schedule (needs the `CRON_SECRET` repository secret above). Each business controls the interval with `dueReminderDays` in settings (0 turns it off).
+
+## SaaS plans and super admin (Phase 4)
+Every business starts on the FREE plan (limits in `GET /api/plans`). Plans are changed by a super admin through `/api/admin/*`; there is no online payment gateway yet, so collect payment (bKash, bank) yourself and then set the plan and its expiry.
+- [ ] Render → `stocksathi-api` → Environment: set `SUPERADMIN_EMAILS` to your own login e-mail (comma separated for several). Until then nobody can use `/api/admin/*`.
+- [ ] Optional: `UPGRADE_CONTACT` (e.g. a phone number or link) is shown to shops in `GET /api/plan`.
+
+## Courier (Phase 4, optional)
+Without credentials both couriers run in **mock mode** (no network, no charge), so the whole order → consignment → status flow can be used and tested.
+- [ ] Each shop enters its own Steadfast (API key + secret key) or Pathao (client id/secret, username, password, store id) credentials with `PUT /api/couriers/:provider` (owner only); they come from the courier's merchant panel.
+- [ ] For automatic status updates: `COURIER_WEBHOOK_SECRET` is already set on Render. Copy it from Render → Environment and, in the courier's merchant panel, set the webhook URL to `https://stocksathi-api.onrender.com/api/webhooks/courier/steadfast` (or `/pathao`) with that secret as the Bearer token. Without this, use `POST /api/shipments/:id/refresh`.
+- The real Steadfast and Pathao adapters follow their public API documentation but could not be tested against the live couriers without accounts: test with one real parcel first.
+
+## Customer chatbot: Messenger / WhatsApp (Phase 4, optional)
+The website chat (`/api/public/chat/:key`) works now. For Facebook Messenger and WhatsApp you need a Meta app (free):
+- [ ] Create an app at https://developers.facebook.com, add **Messenger** and/or **WhatsApp**.
+- [ ] Webhook: callback URL and verify token come from `GET /api/chatbot/settings` (`urls.messengerWebhook` / `urls.whatsappWebhook`, `verifyToken`). Subscribe to `messages`.
+- [ ] Save the Page access token (Messenger) or the WhatsApp token and phone number id with `PUT /api/chatbot/settings`. Without them the bot's replies are stored but not delivered.
+- [ ] Recommended: set `META_APP_SECRET` (App settings → Basic → App secret) on Render so webhook signatures are verified.

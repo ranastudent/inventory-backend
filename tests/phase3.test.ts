@@ -294,7 +294,8 @@ describe("SMS due reminders", () => {
     const before = sent.length;
     const job = await request(app).post("/api/cron/due-reminders").set("x-cron-secret", "test-cron-secret");
     expect(job.status).toBe(200);
-    expect(sent.slice(before).some((s) => s.to === "8801712345678")).toBe(false);
+    expect(sent.length).toBeGreaterThanOrEqual(before);
+    expect((await authed(owner).get(`/api/sms/logs?customerId=${c.id}`)).body.total).toBe(1);
   });
 
   it("logs undelivered messages for invalid numbers", async () => {

@@ -201,7 +201,45 @@ async function phase3() {
   check("scan-invoice 503 without key (or 4xx/200 with key)", [503, 422, 200, 502].includes(scan.status), scan.status);
 }
 
-const phases: Record<number, () => Promise<void>> = { 1: phase1, 2: phase2, 3: phase3 };
+async function phase4() {
+  const plans = await call("GET", "/api/plans", undefined, [200], false);
+  check("plans listed", plans?.length === 3, plans);
+  const plan = await call("GET", "/api/plan");
+  check("plan usage", typeof plan?.usage?.products === "number", plan);
+  await call("GET", "/api/admin/stats", undefined, [403]);
+  const couriers = await call("GET", "/api/couriers");
+  check("couriers in mock mode", couriers?.every((c: any) => c.mode === "mock"), couriers);
+  const p = await call("POST", "/api/products", { name: "Smoke Chal", unit: "kg", costPrice: 60, salePrice: 75, openingStock: 40 });
+  const c = await call("POST", "/api/customers", { name: "Smoke Courier", phone: "01711223344" });
+  const sale = await call("POST", "/api/sales", { customerId: c.id, items: [{ productId: p.id, quantity: 2 }], paid: 0 });
+  const sh = await call("POST", "/api/shipments", { provider: "steadfast", saleId: sale.id, recipientAddress: "House 1, Road 1, Dhanmondi, Dhaka" });
+  check("mock consignment", sh?.mock === true && !!sh?.consignmentId, sh);
+  const rf = await call("POST", `/api/shipments/${sh.id}/refresh`);
+  check("shipment advanced", rf?.status === "PICKED_UP", rf);
+  const cs = await call("GET", "/api/chatbot/settings");
+  const key = cs?.channelKey;
+  const ver = await fetch(`${BASE}/api/webhooks/messenger/${key}?hub.mode=subscribe&hub.verify_token=${cs.verifyToken}&hub.challenge=4242`);
+  check("meta webhook verification", ver.status === 200 && (await ver.text()) === "4242", ver.status);
+  const sid = `smoke-${Date.now()}`;
+  const g = await call("POST", `/api/public/chat/${key}`, { sessionId: sid, message: "hello" }, [200], false);
+  check("chat greeting", g?.intent === "greeting", g);
+  const q = await call("POST", `/api/public/chat/${key}`, { sessionId: sid, message: "smoke chal price?" }, [200], false);
+  check("chat price from live data", q?.intent === "product" && q.reply.includes("75"), q);
+  const o = await call("POST", `/api/public/chat/${key}`, { sessionId: sid, message: "order 3 kg smoke chal" }, [200], false);
+  check("chat order", o?.intent === "order", o);
+  await call("POST", `/api/public/chat/${key}`, { sessionId: sid, message: "01799887766, Road 3, Mirpur 10, Dhaka" }, [200], false);
+  const reqs = await call("GET", "/api/order-requests?status=PENDING");
+  check("order request with contact", reqs?.items?.[0]?.phone === "8801799887766", reqs?.items?.[0]);
+  const conf = await call("POST", `/api/order-requests/${reqs.items[0].id}/confirm`, { paid: 0 });
+  check("order confirmed into sale", !!conf?.sale?.invoiceNo, conf);
+  const v = await call("POST", "/api/voice/draft-sale", { text: "দুই কেজি smoke chal বাকিতে" });
+  check("voice draft", v?.items?.[0]?.productId === p.id && v.payment?.mode === "due", v);
+  const f = await call("GET", `/api/forecast/products/${p.id}?horizon=7`);
+  check("forecast", f?.days?.length === 7, f);
+  await call("GET", "/api/forecast");
+}
+
+const phases: Record<number, () => Promise<void>> = { 1: phase1, 2: phase2, 3: phase3, 4: phase4 };
 
 export function registerPhase(n: number, fn: () => Promise<void>) {
   phases[n] = fn;

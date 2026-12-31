@@ -6,6 +6,7 @@ import { HttpError, badRequest, notFound } from "../lib/errors";
 import { bid, requireRole } from "../middleware/auth";
 import { withTx } from "../lib/tx";
 import { logActivity } from "../lib/activity";
+import { assertWithinLimit } from "../services/plans";
 
 export const usersRouter = Router();
 usersRouter.use(requireRole("OWNER"));
@@ -27,6 +28,7 @@ usersRouter.post("/", async (req, res) => {
   const data = createSchema.parse(req.body);
   if (await prisma.user.findUnique({ where: { email: data.email } })) throw new HttpError(409, "An account with this email already exists");
   const user = await withTx(async (tx) => {
+    await assertWithinLimit(tx, bid(req), "users");
     const u = await tx.user.create({
       data: { businessId: bid(req), name: data.name, email: data.email, role: data.role, passwordHash: await bcrypt.hash(data.password, 10) },
       select

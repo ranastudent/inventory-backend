@@ -10,6 +10,7 @@ import { runTool, toolsFor } from "../services/aiTools";
 import { dailySummaryData } from "../services/summaries";
 import { reorderSuggestions } from "../services/reorder";
 import { bestMatch, productCandidates } from "../services/matching";
+import { aiLimitFor } from "../services/plans";
 
 export const aiRouter = Router();
 
@@ -24,9 +25,9 @@ aiRouter.use(requireAi);
 
 aiRouter.get("/status", async (req, res) => {
   const businessId = bid(req);
-  const b = await prisma.business.findUniqueOrThrow({ where: { id: businessId }, select: { aiDailyLimit: true } });
+  const limit = await aiLimitFor(businessId);
   const u = await prisma.aiUsage.findUnique({ where: { businessId_day: { businessId, day: bdDateKey(new Date()) } } });
-  res.json({ available: true, limit: b.aiDailyLimit, usedToday: u?.count ?? 0, models: { fast: aiModels.fast(), smart: aiModels.smart() } });
+  res.json({ available: true, limit, usedToday: u?.count ?? 0, models: { fast: aiModels.fast(), smart: aiModels.smart() } });
 });
 
 async function businessLanguage(businessId: string, override?: string) {

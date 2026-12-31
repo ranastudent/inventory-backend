@@ -12,6 +12,7 @@ import { allocateBatches, normalizeSerials, assertSerialCount } from "../service
 import { nextNumber } from "../lib/sequence";
 import { parseRange } from "../lib/time";
 import { detectAnomalies } from "../services/anomalies";
+import { assertWithinLimit } from "../services/plans";
 
 export const warehousesRouter = Router();
 
@@ -43,6 +44,7 @@ warehousesRouter.post("/", requireRole("OWNER", "MANAGER"), async (req, res) => 
   const businessId = bid(req);
   const wh = await withTx(async (tx) => {
     await defaultWarehouseId(tx, businessId); // make sure existing stock lives in "Main" first
+    await assertWithinLimit(tx, businessId, "warehouses");
     const w = await tx.warehouse.create({ data: { businessId, name: data.name, address: data.address ?? null } });
     await logActivity(tx, req, "create", "warehouse", w.id, { name: w.name });
     return w;

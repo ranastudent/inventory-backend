@@ -5,7 +5,7 @@ export function normName(s: string) {
   return s
     .toLowerCase()
     .normalize("NFC")
-    .replace(/[^\p{L}\p{N}\s]/gu, " ")
+    .replace(/[^\p{L}\p{M}\p{N}\s]/gu, " ")
     .replace(/\s+/g, " ")
     .trim();
 }

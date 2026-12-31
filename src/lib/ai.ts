@@ -2,6 +2,7 @@ import Anthropic from "@anthropic-ai/sdk";
 import { HttpError } from "./errors";
 import { prisma } from "./prisma";
 import { bdDateKey } from "./time";
+import { aiLimitFor } from "../services/plans";
 
 export type CreateParams = Anthropic.Beta.Messages.MessageCreateParamsNonStreaming;
 export type AiMessage = Anthropic.Beta.BetaMessage;
@@ -68,18 +69,15 @@ export function textOf(msg: AiMessage): string {
 
 /** Counts one AI request against the business's daily limit (Bangladesh day). 429 when exceeded. */
 export async function consumeAiQuota(businessId: string) {
-  const business = await prisma.business.findUniqueOrThrow({ where: { id: businessId }, select: { aiDailyLimit: true } });
+  const limit = await aiLimitFor(businessId);
   const day = bdDateKey(new Date());
   const rows = await prisma.$queryRaw<{ count: number }[]>`
     INSERT INTO "AiUsage" ("businessId", "day", "count") VALUES (${businessId}, ${day}, 1)
     ON CONFLICT ("businessId", "day") DO UPDATE SET "count" = "AiUsage"."count" + 1
     RETURNING "count"`;
   const used = rows[0].count;
-  if (used > business.aiDailyLimit) {
-    throw new HttpError(429, `Daily AI limit reached (${business.aiDailyLimit} requests). It resets at midnight Bangladesh time.`, {
-      limit: business.aiDailyLimit,
-      used: used - 1
-    });
+  if (used > limit) {
+    throw new HttpError(429, `Daily AI limit reached (${limit} requests). It resets at midnight Bangladesh time.`, { limit, used: used - 1 });
   }
-  return { used, limit: business.aiDailyLimit };
+  return { used, limit };
 }

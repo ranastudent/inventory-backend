@@ -3,6 +3,8 @@
 //   bulksmsbd: SMS_API_KEY, SMS_SENDER_ID (BulkSMSBD-compatible GET API)
 //   http:      SMS_API_URL with {to} and {message} placeholders, optional SMS_API_KEY sent as Bearer token
 import { prisma } from "./prisma";
+import { assertWithinLimit } from "../services/plans";
+import { HttpError } from "./errors";
 
 export interface SmsProvider {
   name: string;
@@ -78,7 +80,14 @@ export function getSmsProvider(): SmsProvider {
 export async function sendSms(o: { businessId: string; to: string; message: string; kind: string; customerId?: string | null }) {
   const phone = normalizeBdPhone(o.to);
   const provider = getSmsProvider();
-  const result = phone ? await provider.send(phone, o.message) : { delivered: false, error: "Invalid Bangladeshi mobile number" };
+  let result: { delivered: boolean; error?: string };
+  try {
+    await assertWithinLimit(prisma, o.businessId, "smsPerMonth");
+    result = phone ? await provider.send(phone, o.message) : { delivered: false, error: "Invalid Bangladeshi mobile number" };
+  } catch (e) {
+    if (!(e instanceof HttpError) || e.status !== 402) throw e;
+    result = { delivered: false, error: e.message };
+  }
   const log = await prisma.smsLog.create({
     data: {
       businessId: o.businessId,

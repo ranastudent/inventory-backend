@@ -12,6 +12,7 @@ import { nextNumber } from "../lib/sequence";
 import { aiAvailable, aiCreate, aiModels, consumeAiQuota, textOf } from "../lib/ai";
 import { moveStock, resolveWarehouse } from "../services/stock";
 import { normName, similarity } from "../services/matching";
+import { assertWithinLimit } from "../services/plans";
 
 export const importRouter = Router();
 importRouter.use(requireRole("OWNER", "MANAGER"));
@@ -314,6 +315,8 @@ importRouter.post("/products/commit", async (req, res) => {
   const preview = await buildPreview(businessId, { ...data, useAi: data.mapping ? false : data.useAi });
   const result = await withTx(
     async (tx) => {
+      const toCreate = preview.rows.filter((r) => r.status === "new").length;
+      if (toCreate) await assertWithinLimit(tx, businessId, "products", toCreate);
       const warehouseId = await resolveWarehouse(tx, businessId, data.warehouseId);
       const cats = new Map((await tx.category.findMany({ where: { businessId } })).map((c) => [normName(c.name), c.id]));
       async function categoryId(name: string | null) {

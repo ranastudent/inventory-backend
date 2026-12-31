@@ -11,7 +11,7 @@ The same contract is served as JSON at `GET /api/meta/docs`; `GET /api/meta` rep
 - Money and quantities are returned as Decimal STRINGS (e.g. "120.50", "3.000"). Send them as numbers or numeric strings.
 - Dates are ISO-8601 UTC strings. `from`/`to` query values accept YYYY-MM-DD, interpreted as Bangladesh (UTC+6) calendar days; `to` is inclusive.
 - Lists return { items, total, page, pageSize } unless noted.
-- Errors: { error: string, details?: any } with 400 (validation/business rule), 401, 403 (role), 404, 409 (duplicate), 429 (limit), 503 (feature not configured).
+- Errors: { error: string, details?: any } with 400 (validation/business rule), 401, 402 (plan limit), 403 (role or suspended), 404, 409 (duplicate), 422 (AI could not read the input), 429 (daily AI limit), 503 (feature not configured).
 - Roles: OWNER > MANAGER > STAFF. STAFF responses never include cost/profit fields (costPrice, unitCost, costTotal, profit, stockValue, ...).
 - PaymentMethod: CASH | BKASH | NAGAD | CARD | BANK | DUE. MovementType: OPENING | PURCHASE | SALE | ADJUSTMENT | SALE_RETURN | PURCHASE_RETURN | TRANSFER_IN | TRANSFER_OUT.
 
@@ -700,3 +700,203 @@ Import the products. Access: **OWNER,MANAGER**.
 - Body: `preview body + { onDuplicate?: 'skip'|'update' (default skip), warehouseId? }`
 - Response: `{ created, updated, skipped, summary, mappedBy }`
 - Notes: Missing categories are created; stock becomes an OPENING movement. Rows with errors are skipped
+
+## Phase 4 - SaaS plans, courier, chatbot, voice, forecasting
+
+### `GET /api/plans`
+
+Plan catalogue (FREE / BASIC / PRO) with prices and limits. Access: **public**.
+- Response: `{ id, name, priceBdtPerMonth, limits: { products, users, warehouses, salesPerMonth, aiPerDay, smsPerMonth, shipmentsPerMonth, chatMessagesPerMonth } }[] (null = unlimited)`
+
+### `GET /api/plan`
+
+This business's plan, limits and current usage. Access: **any**.
+- Response: `{ plan, effectivePlan, planExpiresAt, expired, limits, usage: { products, users, warehouses, salesPerMonth, smsPerMonth, shipmentsPerMonth, chatMessagesPerMonth, aiToday }, upgradeContact }`
+- Notes: Going over a limit returns 402 { error, details: { plan, limit, used, key } }. An expired paid plan falls back to FREE limits. A suspended business gets 403 on every business route
+
+### `GET /api/admin/stats`
+
+Platform totals. Access: **superadmin**.
+- Response: `{ businesses, suspended, users, salesThisMonth, activeLast7Days, byPlan, payingBusinesses, estimatedMrrBdt }`
+- Notes: Super admins are the users whose e-mail is in the SUPERADMIN_EMAILS server variable; everyone else gets 403
+
+### `GET /api/admin/businesses`
+
+All businesses. Access: **superadmin**.
+
+- Query: `q? (name or user e-mail), plan?, suspended?=true|false, page?=1, pageSize?=20 (max 200)`
+- Response: `{ items: { id, name, plan, effectivePlan, planExpiresAt, suspended, owner: { name, email }, counts: { users, products, sales } }[], total, page, pageSize }`
+
+### `GET /api/admin/businesses/:id`
+
+Business detail with usage. Access: **superadmin**.
+- Response: `Business & { users[], effectivePlan, limits, usage }`
+
+### `PUT /api/admin/businesses/:id`
+
+Change plan, expiry, suspension or AI limit. Access: **superadmin**.
+- Body: `{ plan?: FREE|BASIC|PRO, planExpiresAt?: ISO date | null, suspended?, aiDailyLimit? }`
+- Response: `Business & { effectivePlan, limits }`
+
+### `GET /api/couriers`
+
+Courier providers and whether this business uses them live or in mock mode. Access: **any**.
+- Response: `{ id: 'steadfast'|'pathao', name, mode: 'live'|'mock', credentialFields, updatedAt }[]`
+
+### `PUT /api/couriers/:provider`
+
+Save courier API credentials (switches that provider to live mode). Access: **OWNER**.
+- Body: `steadfast: { apiKey, secretKey, baseUrl? }; pathao: { clientId, clientSecret, username, password, storeId, baseUrl? }`
+- Response: `{ id, name, mode: 'live' }`
+- Notes: Credentials are never returned. DELETE /api/couriers/:provider removes them (back to mock mode)
+
+### `POST /api/shipments`
+
+Book a courier consignment (order → consignment). Access: **OWNER,MANAGER**.
+- Body: `{ provider: 'steadfast'|'pathao', saleId?, recipientName?, recipientPhone?, recipientAddress, codAmount?, note? }`
+- Response: `Shipment { id, provider, mock, consignmentId, trackingCode, status, providerStatus, recipient*, codAmount, charge, events[] }`
+- Notes: With saleId, name/phone default to the sale's customer and codAmount to the sale's due. 409 if the sale already has an active shipment. Mock mode (no credentials) needs no network: each refresh moves the status one step
+
+### `GET /api/shipments`
+
+Shipments. Access: **any**.
+
+- Query: `status? = PENDING|PICKED_UP|IN_TRANSIT|DELIVERED|RETURNED|CANCELLED, provider?, saleId?, page?=1, pageSize?=20 (max 200)`
+- Response: `{ items: Shipment & { sale }[], total, page, pageSize }`
+
+### `GET /api/shipments/:id`
+
+Shipment with status history. Access: **any**.
+- Response: `Shipment`
+
+### `POST /api/shipments/:id/refresh`
+
+Fetch the latest status from the courier. Access: **any**.
+- Response: `Shipment`
+
+### `POST /api/shipments/:id/cancel`
+
+Cancel a shipment that is not picked up yet. Access: **OWNER,MANAGER**.
+- Response: `Shipment`
+
+### `POST /api/webhooks/courier/:provider`
+
+Courier status push. Access: **webhook**.
+- Body: `{ consignment_id, status } (Steadfast) or { consignment_id, order_status } (Pathao)`
+- Response: `{ received, matched, status }`
+- Notes: Requires `Authorization: Bearer <COURIER_WEBHOOK_SECRET>` (or x-webhook-secret); 503 when the server has no secret
+
+### `GET /api/chatbot/settings`
+
+Chatbot settings and the URLs to paste into Meta / the website. Access: **OWNER,MANAGER**.
+- Response: `{ enabled, greeting, channelKey, verifyToken, messengerConfigured, whatsappConfigured, urls: { messengerWebhook, whatsappWebhook, webChat } }`
+
+### `PUT /api/chatbot/settings`
+
+Update chatbot settings. Access: **OWNER**.
+- Body: `{ enabled?, greeting?, messengerPageToken?, whatsappToken?, whatsappPhoneNumberId?, regenerateKey? }`
+- Response: `settings`
+- Notes: Tokens are write-only. Without tokens replies are stored but not delivered (log mode)
+
+### `GET /api/chatbot/conversations`
+
+Chat inbox. Access: **any**.
+
+- Query: `handoff?=true|false, channel?=WEB|MESSENGER|WHATSAPP, page?=1, pageSize?=20 (max 200)`
+- Response: `{ items: Conversation & { lastMessage, _count: { orderRequests } }[], total, page, pageSize }`
+
+### `GET /api/chatbot/conversations/:id`
+
+Conversation with messages and its order requests. Access: **any**.
+- Response: `Conversation & { messages: { direction, sender: customer|bot|staff, text, createdAt }[], orderRequests[] }`
+
+### `POST /api/chatbot/conversations/:id/reply`
+
+Reply as the shop (keeps the bot quiet unless release=true). Access: **any**.
+- Body: `{ text, release? }`
+- Response: `{ delivered, error, handoff }`
+
+### `POST /api/chatbot/conversations/:id/release`
+
+Hand the conversation back to the bot. Access: **any**.
+- Response: `Conversation`
+
+### `GET /api/order-requests`
+
+Orders customers placed through the chatbot. Access: **any**.
+
+- Query: `status?=PENDING|CONFIRMED|REJECTED, page?=1, pageSize?=20 (max 200)`
+- Response: `{ items: OrderRequest { source, customerName, phone, address, items: { productId, name, quantity, unitPrice, inStock }[], estimatedTotal, status, saleId }[], total, page, pageSize }`
+
+### `GET /api/order-requests/:id`
+
+Order request. Access: **any**.
+- Response: `OrderRequest`
+
+### `POST /api/order-requests/:id/confirm`
+
+Confirm: creates the sale (and the customer from the phone number). Access: **OWNER,MANAGER**.
+- Body: `{ items?: { productId, quantity, unitPrice? }[] (override), customerId?, paid?, paymentMethod?, discount?, note?, notifyCustomer?=true }`
+- Response: `{ orderRequestId, status, sale, notified }`
+- Notes: paid defaults to the full total, send paid: 0 for cash-on-delivery due. Then book delivery with POST /api/shipments { saleId }
+
+### `POST /api/order-requests/:id/reject`
+
+Reject (the customer is told). Access: **OWNER,MANAGER**.
+- Body: `{ reason?, notifyCustomer?=true }`
+- Response: `OrderRequest`
+
+### `GET /api/public/chat/:key`
+
+Website chat widget: shop name and status. Access: **public**.
+- Response: `{ shop, enabled, greeting }`
+
+### `POST /api/public/chat/:key`
+
+Website chat widget: send a customer message. Access: **public**.
+- Body: `{ sessionId (8-100 chars, random per visitor), message, name?, phone? }`
+- Response: `{ reply: string | null, intent, handoff }`
+- Notes: Intents: greeting, product (price + stock from live data, never cost), order (creates an order request, then asks for phone/address), order_details, handoff (a person takes over; the bot stays silent), ai (free-form answer when AI is configured), unknown. reply is null while a person handles the chat
+
+### `GET /api/public/chat/:key/messages`
+
+Website chat widget: poll for replies typed by the shop. Access: **public**.
+
+- Query: `sessionId, after? (ISO time)`
+- Response: `{ handoff, messages: { direction, sender, text, createdAt }[] }`
+
+### `GET /api/webhooks/messenger/:key`
+
+Meta webhook verification (also /api/webhooks/whatsapp/:key). Access: **webhook**.
+
+- Query: `hub.mode=subscribe, hub.verify_token, hub.challenge`
+- Response: `hub.challenge as text, or 403`
+
+### `POST /api/webhooks/messenger/:key`
+
+Messenger messages in (WhatsApp Cloud API: POST /api/webhooks/whatsapp/:key). Access: **webhook**.
+- Body: `Meta webhook payload`
+- Response: `{ received, handled }`
+- Notes: When META_APP_SECRET is set on the server, X-Hub-Signature-256 is verified (401 if wrong)
+
+### `POST /api/voice/draft-sale`
+
+Transcribed voice (Bangla/English) → draft sale. Access: **any**.
+- Body: `{ text, useAi? }`
+- Response: `{ text, parsedBy: 'heuristic'|'ai', customer, items: { productId, name, unit, quantity, unitPrice, heard, score }[], payment: { mode: due|cash|partial|null, amount, method }, unmatched, warnings, estimatedSubtotal, draft, requiresApproval: true }`
+- Notes: Speech-to-text runs on the phone; send the text. Understands Bangla digits and number words (দুই, দেড়, আধা...), units (কেজি, লিটার, টা, গ্রাম, ডজন), the customer ("রহিমকে") and payment (বাকি, নগদ, বিকাশ, "২০০ টাকা দিয়েছে"). Saves nothing: send `draft` to POST /api/sales after review. 422 if no product is recognised
+
+### `GET /api/forecast`
+
+Demand forecast for the best-selling products. Access: **any**.
+
+- Query: `history?=56 (days, 14-365), horizon?=14 (1-90), limit?=20`
+- Response: `{ history, horizon, items: { product, method, level, trend, trendPerDay, seasonality: { Sun..Sat }, total, daysOfCover, stockoutDate }[], stockoutSoon[] }`
+
+### `GET /api/forecast/products/:id`
+
+Daily forecast for one product. Access: **any**.
+
+- Query: `history?, horizon?`
+- Response: `{ product, history: { date, units }[], days: { date, units, low, high }[] (80% band), level, trend, seasonality, total, daysOfCover, stockoutDate }`
+- Notes: 14-day moving average with a damped trend and Bangladesh weekday seasonality (needs 2+ weeks of sales)

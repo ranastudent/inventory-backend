@@ -13,6 +13,7 @@ import { nextNumber } from "../lib/sequence";
 import { dec, money, sum } from "../lib/decimal";
 import { parseRange } from "../lib/time";
 import { detectAnomalies } from "../services/anomalies";
+import { assertWithinLimit } from "../services/plans";
 
 export const salesRouter = Router();
 
@@ -93,6 +94,7 @@ salesRouter.get("/:id", async (req, res) => {
 
 /** Creates a sale inside an existing transaction. Shared with POS-like flows (voice, chatbot orders). */
 export async function createSale(tx: Prisma.TransactionClient, businessId: string, userId: string, data: SaleInput) {
+  await assertWithinLimit(tx, businessId, "salesPerMonth");
   let customer = null;
   if (data.customerId) {
     customer = await tx.customer.findFirst({ where: { id: data.customerId, businessId } });

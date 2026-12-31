@@ -11,6 +11,7 @@ import { ensureStockRows, moveStock, resolveWarehouse } from "../services/stock"
 import { allocateBatches, issueSerials, normalizeSerials, receiveTracked } from "../services/tracking";
 import { detectAnomalies } from "../services/anomalies";
 import { nextNumber } from "../lib/sequence";
+import { assertWithinLimit } from "../services/plans";
 
 export const productsRouter = Router();
 
@@ -110,6 +111,7 @@ productsRouter.post("/", requireRole("OWNER", "MANAGER"), async (req, res) => {
   const businessId = bid(req);
   await assertCategory(businessId, data.categoryId);
   const product = await withTx(async (tx) => {
+    await assertWithinLimit(tx, businessId, "products");
     const sku = data.sku ?? (await nextNumber(tx, businessId, "SKU"));
     const p = await tx.product.create({
       data: {
@@ -358,6 +360,7 @@ productsRouter.post("/:id/variants", requireRole("OWNER", "MANAGER"), async (req
   const key = (a: unknown) => JSON.stringify(Object.entries((a ?? {}) as Record<string, string>).map(([k, v]) => [k.toLowerCase(), v.toLowerCase()]).sort());
   if (siblings.some((s) => key(s.attributes) === key(data.attributes))) throw badRequest("A variant with these attributes already exists");
   const variant = await withTx(async (tx) => {
+    await assertWithinLimit(tx, businessId, "products");
     const sku = data.sku ?? `${parent.sku}-${Object.values(data.attributes).join("-").toUpperCase().replace(/\s+/g, "")}`.slice(0, 60);
     const v = await tx.product.create({
       data: {

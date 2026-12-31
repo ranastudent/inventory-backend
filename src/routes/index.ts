@@ -17,12 +17,18 @@ import { settingsRouter } from "./settings";
 import { exportsRouter } from "./exports";
 import { aiRouter } from "./ai";
 import { importRouter } from "./import";
+import { blockSuspended, planRouter } from "./plan";
+import { couriersRouter, shipmentsRouter } from "./shipments";
+import { chatbotRouter, orderRequestsRouter } from "./chatbot";
+import { voiceRouter } from "./voice";
+import { forecastRouter } from "./forecast";
 import { transfersRouter, warehousesRouter } from "./warehouses";
 import { alertsRouter, batchesRouter, serialsRouter, smsRouter } from "./tracking";
 
 // All business routes require login and are scoped to req.user.businessId.
 export const apiRouter = Router();
 apiRouter.use(requireAuth);
+apiRouter.use(blockSuspended);
 apiRouter.use(staffFilter);
 
 apiRouter.use("/categories", categoriesRouter);
@@ -50,3 +56,10 @@ apiRouter.use("/serials", serialsRouter);
 apiRouter.use("/alerts", alertsRouter);
 apiRouter.use("/sms", smsRouter);
 apiRouter.use("/import", importRouter);
+apiRouter.use("/plan", planRouter);
+apiRouter.use("/couriers", couriersRouter);
+apiRouter.use("/shipments", shipmentsRouter);
+apiRouter.use("/chatbot", chatbotRouter);
+apiRouter.use("/order-requests", orderRequestsRouter);
+apiRouter.use("/voice", voiceRouter);
+apiRouter.use("/forecast", forecastRouter);

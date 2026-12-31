@@ -17,6 +17,33 @@ enum Role {
   STAFF
 }
 
+enum Plan {
+  FREE
+  BASIC
+  PRO
+}
+
+enum ShipmentStatus {
+  PENDING
+  PICKED_UP
+  IN_TRANSIT
+  DELIVERED
+  RETURNED
+  CANCELLED
+}
+
+enum ChatChannel {
+  WEB
+  MESSENGER
+  WHATSAPP
+}
+
+enum OrderRequestStatus {
+  PENDING
+  CONFIRMED
+  REJECTED
+}
+
 enum PaymentMethod {
   CASH
   BKASH
@@ -43,23 +70,27 @@ enum PartyType {
 }
 
 model Business {
-  id                   String   @id @default(cuid())
+  id                   String    @id @default(cuid())
   name                 String
   phone                String?
   address              String?
-  currency             String   @default("BDT")
+  currency             String    @default("BDT")
   // Settings (Phase 2)
-  vatPercent           Decimal  @default(0) @db.Decimal(5, 2)
+  vatPercent           Decimal   @default(0) @db.Decimal(5, 2)
   invoiceFooter        String?
-  language             String   @default("bn")
-  aiDailyLimit         Int      @default(50)
+  language             String    @default("bn")
+  aiDailyLimit         Int       @default(50)
   defaultWarehouseId   String?
-  dueReminderDays      Int      @default(7)
-  largeAdjustmentValue Decimal  @default(5000) @db.Decimal(14, 2)
-  oddHourStart         Int      @default(23)
-  oddHourEnd           Int      @default(6)
-  createdAt            DateTime @default(now())
-  updatedAt            DateTime @updatedAt
+  dueReminderDays      Int       @default(7)
+  largeAdjustmentValue Decimal   @default(5000) @db.Decimal(14, 2)
+  oddHourStart         Int       @default(23)
+  oddHourEnd           Int       @default(6)
+  // SaaS (Phase 4)
+  plan                 Plan      @default(FREE)
+  planExpiresAt        DateTime?
+  suspended            Boolean   @default(false)
+  createdAt            DateTime  @default(now())
+  updatedAt            DateTime  @updatedAt
 
   users             User[]
   categories        Category[]
@@ -83,6 +114,11 @@ model Business {
   productSerials    ProductSerial[]
   alerts            Alert[]
   smsLogs           SmsLog[]
+  shipments         Shipment[]
+  courierAccounts   CourierAccount[]
+  chatbotConfig     ChatbotConfig?
+  chatConversations ChatConversation[]
+  orderRequests     OrderRequest[]
 }
 
 model User {
@@ -277,6 +313,7 @@ model Sale {
   createdAt     DateTime      @default(now())
   items         SaleItem[]
   returns       SaleReturn[]
+  shipments     Shipment[]
 
   @@unique([businessId, invoiceNo])
   @@index([businessId, date])
@@ -615,4 +652,109 @@ model SmsLog {
   createdAt  DateTime @default(now())
 
   @@index([businessId, createdAt])
+}
+
+// ---------------- Phase 4 ----------------
+model Shipment {
+  id               String         @id @default(cuid())
+  businessId       String
+  business         Business       @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  saleId           String?
+  sale             Sale?          @relation(fields: [saleId], references: [id], onDelete: SetNull)
+  provider         String
+  mock             Boolean        @default(false)
+  consignmentId    String?
+  trackingCode     String?
+  status           ShipmentStatus @default(PENDING)
+  providerStatus   String?
+  recipientName    String
+  recipientPhone   String
+  recipientAddress String
+  codAmount        Decimal        @default(0) @db.Decimal(14, 2)
+  charge           Decimal?       @db.Decimal(14, 2)
+  note             String?
+  events           Json           @default("[]")
+  userId           String?
+  createdAt        DateTime       @default(now())
+  updatedAt        DateTime       @updatedAt
+
+  @@index([businessId, createdAt])
+  @@index([provider, consignmentId])
+}
+
+model ChatbotConfig {
+  businessId            String   @id
+  business              Business @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  enabled               Boolean  @default(true)
+  channelKey            String   @unique
+  verifyToken           String
+  greeting              String?
+  messengerPageToken    String?
+  whatsappToken         String?
+  whatsappPhoneNumberId String?
+  createdAt             DateTime @default(now())
+  updatedAt             DateTime @updatedAt
+}
+
+model ChatConversation {
+  id            String         @id @default(cuid())
+  businessId    String
+  business      Business       @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  channel       ChatChannel
+  externalId    String
+  customerName  String?
+  phone         String?
+  handoff       Boolean        @default(false)
+  lastMessageAt DateTime       @default(now())
+  createdAt     DateTime       @default(now())
+  messages      ChatMessage[]
+  orderRequests OrderRequest[]
+
+  @@unique([businessId, channel, externalId])
+  @@index([businessId, lastMessageAt])
+}
+
+model ChatMessage {
+  id             String           @id @default(cuid())
+  conversationId String
+  conversation   ChatConversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  direction      String
+  sender         String
+  text           String
+  createdAt      DateTime         @default(now())
+
+  @@index([conversationId, createdAt])
+}
+
+model OrderRequest {
+  id             String             @id @default(cuid())
+  businessId     String
+  business       Business           @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  conversationId String?
+  conversation   ChatConversation?  @relation(fields: [conversationId], references: [id], onDelete: SetNull)
+  source         String
+  customerName   String?
+  phone          String?
+  address        String?
+  items          Json
+  estimatedTotal Decimal            @default(0) @db.Decimal(14, 2)
+  status         OrderRequestStatus @default(PENDING)
+  saleId         String?
+  note           String?
+  decidedById    String?
+  decidedAt      DateTime?
+  createdAt      DateTime           @default(now())
+
+  @@index([businessId, status, createdAt])
+}
+
+model CourierAccount {
+  businessId  String
+  business    Business @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  provider    String
+  credentials Json
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  @@id([businessId, provider])
 }
