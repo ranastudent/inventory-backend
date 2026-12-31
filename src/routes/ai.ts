@@ -4,7 +4,7 @@ import type Anthropic from "@anthropic-ai/sdk";
 import { prisma } from "../lib/prisma";
 import { HttpError } from "../lib/errors";
 import { bid, blockDemo, requireRole } from "../middleware/auth";
-import { aiAvailable, aiCreate, aiModels, consumeAiQuota, textOf } from "../lib/ai";
+import { AI_NOT_CONFIGURED, aiAvailable, aiCreate, aiProvider, aiModels, consumeAiQuota, textOf } from "../lib/ai";
 import { bdDateKey } from "../lib/time";
 import { runTool, toolsFor } from "../services/aiTools";
 import { dailySummaryData } from "../services/summaries";
@@ -17,7 +17,7 @@ export const aiRouter = Router();
 /** 503 before anything else when no API key is configured */
 export function requireAi(_req: Request, _res: Response, next: NextFunction) {
   if (!aiAvailable()) {
-    return next(new HttpError(503, "AI features are not configured: set ANTHROPIC_API_KEY on the server. Everything else keeps working."));
+    return next(new HttpError(503, AI_NOT_CONFIGURED));
   }
   next();
 }
@@ -27,7 +27,7 @@ aiRouter.get("/status", async (req, res) => {
   const businessId = bid(req);
   const limit = await aiLimitFor(businessId);
   const u = await prisma.aiUsage.findUnique({ where: { businessId_day: { businessId, day: bdDateKey(new Date()) } } });
-  res.json({ available: true, limit, usedToday: u?.count ?? 0, models: { fast: aiModels.fast(), smart: aiModels.smart() } });
+  res.json({ available: true, provider: aiProvider() ?? "test", limit, usedToday: u?.count ?? 0, models: { fast: aiModels.fast(), smart: aiModels.smart() } });
 });
 
 async function businessLanguage(businessId: string, override?: string) {

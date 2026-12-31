@@ -478,8 +478,8 @@ Supplier gains leadTimeDays (days from order to delivery, default 7). Access: **
 ### `GET /api/ai/status`
 
 AI availability and today's usage. Access: **any**.
-- Response: `{ available, limit, usedToday, models: { fast, smart } }`
-- Notes: All /api/ai/* return 503 { error } when the server has no ANTHROPIC_API_KEY, and 429 when the business's daily AI limit is used up
+- Response: `{ available, provider: gemini|anthropic, limit, usedToday, models: { fast, smart } }`
+- Notes: All /api/ai/* return 503 { error } when the server has no AI key (GEMINI_API_KEY or ANTHROPIC_API_KEY), and 429 when the business's daily AI limit is used up
 
 ### `POST /api/ai/chat`
 

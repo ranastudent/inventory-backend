@@ -191,7 +191,7 @@ export const endpoints: Endpoint[] = [
   },
   { method: "PUT", path: "/api/suppliers/:id", phase: 2, access: "OWNER,MANAGER", summary: "Supplier gains leadTimeDays (days from order to delivery, default 7)", body: "{ leadTimeDays? } (in addition to the Phase 1 fields; also accepted on POST)", response: "Supplier" },
 
-  { method: "GET", path: "/api/ai/status", phase: 2, access: "any", summary: "AI availability and today's usage", response: "{ available, limit, usedToday, models: { fast, smart } }", notes: "All /api/ai/* return 503 { error } when the server has no ANTHROPIC_API_KEY, and 429 when the business's daily AI limit is used up" },
+  { method: "GET", path: "/api/ai/status", phase: 2, access: "any", summary: "AI availability and today's usage", response: "{ available, provider: gemini|anthropic, limit, usedToday, models: { fast, smart } }", notes: "All /api/ai/* return 503 { error } when the server has no AI key (GEMINI_API_KEY or ANTHROPIC_API_KEY), and 429 when the business's daily AI limit is used up" },
   {
     method: "POST", path: "/api/ai/chat", phase: 2, access: "any", summary: "Business assistant (Bangla or English), answers from live data via read-only tools",
     body: "{ message, history?: { role: 'user'|'assistant', content }[] (max 20) }", response: "{ reply, toolsUsed: { name, input }[], model }",

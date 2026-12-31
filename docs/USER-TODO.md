@@ -18,9 +18,14 @@ Notifications are written to the server log by default (`NOTIFIER=log`). To send
 - [ ] On Render set `NOTIFIER=resend`, `RESEND_API_KEY=<key>`, `NOTIFY_FROM_EMAIL=<verified sender>`.
 
 ## AI features (Phase 2+)
-AI endpoints (`/api/ai/*`) return 503 until a key is configured; everything else works without it.
-- [ ] Create an API key at https://platform.claude.com (Settings → API keys) and add billing credit.
-- [ ] Render → `stocksathi-api` → Environment: set `ANTHROPIC_API_KEY`. (`AI_MODEL_FAST=claude-haiku-5-5` and `AI_MODEL_SMART=claude-sonnet-5-5` are already set.)
+AI endpoints (`/api/ai/*`) return 503 until a key is configured; everything else works without it. The Gemini adapter was tested against recorded answer formats, not the live Gemini service: try one chat and one memo photo after adding the key.
+Set **one** of the two keys:
+- [ ] **Free: Google Gemini.** At https://aistudio.google.com sign in with a Google account → **Get API key** → **Create API key**. Render → `stocksathi-api` → Environment: set `GEMINI_API_KEY`.
+  - Free-tier limits are per model and per day (check them in AI Studio → Rate limits); when they run out, AI answers 503 "free limit used up" until the next day (midnight US Pacific time).
+  - On the free tier Google may use the prompts and answers (shop names, product and customer names in AI requests) to improve its products, and people may review them. A paid Gemini project or Claude does not use them that way. Decide whether that is acceptable for your shops.
+  - Models default to `gemini-3.5-flash-lite` (chat, summaries) and `gemini-3.6-flash` (memo photos); change them with `GEMINI_MODEL_FAST` / `GEMINI_MODEL_SMART` if Google renames them.
+- [ ] **Paid: Claude.** Create an API key at https://platform.claude.com (Settings → API keys) and add billing credit, then set `ANTHROPIC_API_KEY` on Render. (`AI_MODEL_FAST=claude-haiku-5-5` and `AI_MODEL_SMART=claude-sonnet-5-5` are already set.)
+- With both keys set, Gemini is used; set `AI_PROVIDER=anthropic` to prefer Claude. `GET /api/ai/status` shows which one answers.
 - Each business has a daily AI request limit (default 50, column `Business.aiDailyLimit`).
 - Sonnet requests use Anthropic's server-side refusal fallback (`fallbacks: "default"`), so a declined request is retried on a fallback model automatically.
 - Phase 3 adds `/api/ai/scan-invoice` (photo of a memo → draft purchase, uses the smart model) and AI column mapping for product imports. Imports also work without a key (heuristic mapping or a manual `mapping`).
