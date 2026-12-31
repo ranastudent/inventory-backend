@@ -1,0 +1,277 @@
+// Inventory Management System - database schema
+// Multi-tenant from day one: every business-owned row carries businessId.
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider  = "postgresql"
+  url       = env("DATABASE_URL")
+  directUrl = env("DIRECT_URL")
+}
+
+enum Role {
+  OWNER
+  MANAGER
+  STAFF
+}
+
+enum PaymentMethod {
+  CASH
+  BKASH
+  NAGAD
+  CARD
+  BANK
+  DUE
+}
+
+enum MovementType {
+  OPENING
+  PURCHASE
+  SALE
+  ADJUSTMENT
+  SALE_RETURN
+  PURCHASE_RETURN
+  TRANSFER_IN
+  TRANSFER_OUT
+}
+
+enum PartyType {
+  CUSTOMER
+  SUPPLIER
+}
+
+model Business {
+  id        String   @id @default(cuid())
+  name      String
+  phone     String?
+  address   String?
+  currency  String   @default("BDT")
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  users          User[]
+  categories     Category[]
+  products       Product[]
+  suppliers      Supplier[]
+  customers      Customer[]
+  purchases      Purchase[]
+  sales          Sale[]
+  payments       Payment[]
+  stockMovements StockMovement[]
+  activityLogs   ActivityLog[]
+}
+
+model User {
+  id           String   @id @default(cuid())
+  businessId   String
+  business     Business @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  name         String
+  email        String   @unique
+  passwordHash String
+  role         Role     @default(STAFF)
+  active       Boolean  @default(true)
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  @@index([businessId])
+}
+
+model Category {
+  id         String    @id @default(cuid())
+  businessId String
+  business   Business  @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  name       String
+  createdAt  DateTime  @default(now())
+  products   Product[]
+
+  @@unique([businessId, name])
+}
+
+model Supplier {
+  id         String     @id @default(cuid())
+  businessId String
+  business   Business   @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  name       String
+  phone      String?
+  email      String?
+  address    String?
+  // Amount WE owe this supplier
+  balanceDue Decimal    @default(0) @db.Decimal(14, 2)
+  createdAt  DateTime   @default(now())
+  updatedAt  DateTime   @updatedAt
+  purchases  Purchase[]
+  payments   Payment[]
+
+  @@index([businessId])
+}
+
+model Customer {
+  id          String    @id @default(cuid())
+  businessId  String
+  business    Business  @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  name        String
+  phone       String?
+  address     String?
+  // Amount this customer owes US (baki)
+  balanceDue  Decimal   @default(0) @db.Decimal(14, 2)
+  creditLimit Decimal?  @db.Decimal(14, 2)
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+  sales       Sale[]
+  payments    Payment[]
+
+  @@index([businessId])
+}
+
+model Product {
+  id           String          @id @default(cuid())
+  businessId   String
+  business     Business        @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  name         String
+  sku          String
+  barcode      String?
+  categoryId   String?
+  category     Category?       @relation(fields: [categoryId], references: [id], onDelete: SetNull)
+  unit         String          @default("pcs")
+  costPrice    Decimal         @default(0) @db.Decimal(14, 2)
+  salePrice    Decimal         @default(0) @db.Decimal(14, 2)
+  stock        Decimal         @default(0) @db.Decimal(14, 3)
+  reorderLevel Decimal         @default(0) @db.Decimal(14, 3)
+  active       Boolean         @default(true)
+  createdAt    DateTime        @default(now())
+  updatedAt    DateTime        @updatedAt
+  movements    StockMovement[]
+  saleItems    SaleItem[]
+  purchaseItems PurchaseItem[]
+
+  @@unique([businessId, sku])
+  @@index([businessId, name])
+  @@index([businessId, barcode])
+}
+
+// Every change to stock is recorded here: the full history feeds reports and forecasting.
+model StockMovement {
+  id         String       @id @default(cuid())
+  businessId String
+  business   Business     @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  productId  String
+  product    Product      @relation(fields: [productId], references: [id], onDelete: Cascade)
+  type       MovementType
+  // Signed: positive adds stock, negative removes it
+  quantity   Decimal      @db.Decimal(14, 3)
+  unitCost   Decimal?     @db.Decimal(14, 2)
+  refType    String?
+  refId      String?
+  note       String?
+  userId     String?
+  createdAt  DateTime     @default(now())
+
+  @@index([businessId, productId, createdAt])
+  @@index([businessId, createdAt])
+}
+
+model Purchase {
+  id         String         @id @default(cuid())
+  businessId String
+  business   Business       @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  invoiceNo  String
+  supplierId String?
+  supplier   Supplier?      @relation(fields: [supplierId], references: [id], onDelete: SetNull)
+  date       DateTime       @default(now())
+  subtotal   Decimal        @db.Decimal(14, 2)
+  discount   Decimal        @default(0) @db.Decimal(14, 2)
+  total      Decimal        @db.Decimal(14, 2)
+  paid       Decimal        @default(0) @db.Decimal(14, 2)
+  due        Decimal        @default(0) @db.Decimal(14, 2)
+  note       String?
+  userId     String?
+  createdAt  DateTime       @default(now())
+  items      PurchaseItem[]
+
+  @@unique([businessId, invoiceNo])
+  @@index([businessId, date])
+}
+
+model PurchaseItem {
+  id         String   @id @default(cuid())
+  purchaseId String
+  purchase   Purchase @relation(fields: [purchaseId], references: [id], onDelete: Cascade)
+  productId  String
+  product    Product  @relation(fields: [productId], references: [id])
+  quantity   Decimal  @db.Decimal(14, 3)
+  unitCost   Decimal  @db.Decimal(14, 2)
+  total      Decimal  @db.Decimal(14, 2)
+}
+
+model Sale {
+  id            String        @id @default(cuid())
+  businessId    String
+  business      Business      @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  invoiceNo     String
+  customerId    String?
+  customer      Customer?     @relation(fields: [customerId], references: [id], onDelete: SetNull)
+  date          DateTime      @default(now())
+  subtotal      Decimal       @db.Decimal(14, 2)
+  discount      Decimal       @default(0) @db.Decimal(14, 2)
+  vat           Decimal       @default(0) @db.Decimal(14, 2)
+  total         Decimal       @db.Decimal(14, 2)
+  paid          Decimal       @default(0) @db.Decimal(14, 2)
+  due           Decimal       @default(0) @db.Decimal(14, 2)
+  // Profit snapshot = total - cost of goods at time of sale
+  costTotal     Decimal       @default(0) @db.Decimal(14, 2)
+  paymentMethod PaymentMethod @default(CASH)
+  note          String?
+  userId        String?
+  createdAt     DateTime      @default(now())
+  items         SaleItem[]
+
+  @@unique([businessId, invoiceNo])
+  @@index([businessId, date])
+}
+
+model SaleItem {
+  id        String  @id @default(cuid())
+  saleId    String
+  sale      Sale    @relation(fields: [saleId], references: [id], onDelete: Cascade)
+  productId String
+  product   Product @relation(fields: [productId], references: [id])
+  quantity  Decimal @db.Decimal(14, 3)
+  unitPrice Decimal @db.Decimal(14, 2)
+  unitCost  Decimal @db.Decimal(14, 2)
+  total     Decimal @db.Decimal(14, 2)
+}
+
+// Money received from customers / paid to suppliers outside of the original invoice
+model Payment {
+  id         String        @id @default(cuid())
+  businessId String
+  business   Business      @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  partyType  PartyType
+  customerId String?
+  customer   Customer?     @relation(fields: [customerId], references: [id], onDelete: SetNull)
+  supplierId String?
+  supplier   Supplier?     @relation(fields: [supplierId], references: [id], onDelete: SetNull)
+  amount     Decimal       @db.Decimal(14, 2)
+  method     PaymentMethod @default(CASH)
+  note       String?
+  userId     String?
+  date       DateTime      @default(now())
+
+  @@index([businessId, date])
+}
+
+model ActivityLog {
+  id         String   @id @default(cuid())
+  businessId String
+  business   Business @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  userId     String?
+  action     String
+  entity     String
+  entityId   String?
+  meta       Json?
+  createdAt  DateTime @default(now())
+
+  @@index([businessId, createdAt])
+}
