@@ -125,34 +125,75 @@ export function fromGeminiResponse(r: GeminiResponse, model: string): AiMessage 
   } as unknown as AiMessage;
 }
 
-export function geminiClient(apiKey: string): AiClient {
+type Outcome = { res: Response; text: string } | { error: "timeout" | "network" };
+
+async function post(apiKey: string, model: string, body: unknown, timeoutMs: number): Promise<Outcome> {
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const res = await fetch(`${API}/${encodeURIComponent(model)}:generateContent`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "x-goog-api-key": apiKey },
+        body: JSON.stringify(body),
+        signal: AbortSignal.timeout(timeoutMs)
+      });
+      const text = await res.text();
+      // Brief server-side hiccups are retried once
+      if ((res.status === 500 || res.status === 503) && attempt === 0) {
+        await new Promise((r) => setTimeout(r, 1500));
+        continue;
+      }
+      return { res, text };
+    } catch (e) {
+      const name = (e as { name?: string })?.name;
+      // A timeout is not retried: the user has already waited
+      if (name === "TimeoutError" || name === "AbortError") return { error: "timeout" };
+      if (attempt === 1) return { error: "network" };
+    }
+  }
+  return { error: "network" };
+}
+
+export interface GeminiOptions {
+  /** Model to try when the requested one is unavailable, out of free quota or too slow */
+  fallbackModel?: () => string;
+  timeoutMs?: number;
+}
+
+export function geminiClient(apiKey: string, opts: GeminiOptions = {}): AiClient {
   return {
     async create(params) {
-      const body = JSON.stringify(toGeminiRequest(params));
-      let res: Response | null = null;
-      for (let attempt = 0; attempt < 3; attempt++) {
-        try {
-          res = await fetch(`${API}/${encodeURIComponent(params.model)}:generateContent`, {
-            method: "POST",
-            headers: { "Content-Type": "application/json", "x-goog-api-key": apiKey },
-            body,
-            signal: AbortSignal.timeout(60_000)
-          });
-        } catch {
-          res = null;
+      const effort = (params as { output_config?: { effort?: string } }).output_config?.effort;
+      const base = toGeminiRequest(params);
+      // Short thinking for everyday tasks keeps answers fast (and inside the free quota)
+      const withThinking = effort === "low" || effort === "medium" ? { ...base, generationConfig: { ...base.generationConfig, thinkingConfig: { thinkingLevel: "low" } } } : base;
+      const timeoutMs = opts.timeoutMs ?? 90_000;
+
+      const attemptModel = async (model: string): Promise<Outcome> => {
+        let out = await post(apiKey, model, withThinking, timeoutMs);
+        // Models that do not know thinkingLevel: send the request without it
+        if ("res" in out && out.res.status === 400 && /thinking/i.test(out.text) && withThinking !== base) out = await post(apiKey, model, base, timeoutMs);
+        if (!("res" in out) || !out.res.ok) {
+          const detail = "res" in out ? `${out.res.status} ${out.text.slice(0, 300).replace(/\s+/g, " ")}` : out.error;
+          console.warn(`[gemini] ${model}: ${detail}`);
         }
-        if (res && res.status !== 500 && res.status !== 503) break;
-        await new Promise((r) => setTimeout(r, 1000 * (attempt + 1)));
+        return out;
+      };
+
+      let model = params.model;
+      let out = await attemptModel(model);
+      const fallback = opts.fallbackModel?.();
+      const retryable = !("res" in out) ? out.error === "timeout" : [404, 429, 500, 503].includes(out.res.status);
+      if (retryable && fallback && fallback !== model) {
+        model = fallback;
+        out = await attemptModel(model);
       }
-      if (!res) throw new HttpError(502, "AI service error (network)");
+
+      if (!("res" in out)) throw new HttpError(out.error === "timeout" ? 504 : 502, out.error === "timeout" ? "The AI took too long to answer, please try again" : "AI service error (network)");
+      const { res, text } = out;
       if (res.status === 429) throw new HttpError(503, "The AI service is busy or its free limit for today is used up, please try again later");
-      if (res.status === 401 || res.status === 403) throw new HttpError(503, "The AI service rejected the server's API key");
-      if (!res.ok) {
-        const text = await res.text().catch(() => "");
-        if (/API key not valid|API_KEY_INVALID/i.test(text)) throw new HttpError(503, "The AI service rejected the server's API key");
-        throw new HttpError(502, `AI service error (${res.status})`);
-      }
-      return fromGeminiResponse((await res.json()) as GeminiResponse, params.model);
+      if (res.status === 401 || res.status === 403 || /API key not valid|API_KEY_INVALID/i.test(text)) throw new HttpError(503, "The AI service rejected the server's API key");
+      if (!res.ok) throw new HttpError(502, `AI service error (${res.status})`);
+      return fromGeminiResponse(JSON.parse(text) as GeminiResponse, model);
     }
   };
 }

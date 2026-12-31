@@ -6,6 +6,7 @@ const saved = { ...process.env };
 afterEach(() => {
   process.env = { ...saved };
   vi.unstubAllGlobals();
+  vi.restoreAllMocks();
 });
 
 describe("Gemini adapter", () => {
@@ -71,5 +72,39 @@ describe("Gemini adapter", () => {
     await expect(client.create({ model: "m", max_tokens: 1, messages: [{ role: "user", content: "hi" }] } as CreateParams)).rejects.toMatchObject({ status: 503 });
     vi.stubGlobal("fetch", vi.fn(async () => new Response('{"error":{"message":"API key not valid"}}', { status: 400 })));
     await expect(client.create({ model: "m", max_tokens: 1, messages: [{ role: "user", content: "hi" }] } as CreateParams)).rejects.toMatchObject({ status: 503 });
+  });
+
+  it("falls back to the fast model when the big one is slow, missing or out of quota, and drops unknown thinking settings", async () => {
+    const ok = () => new Response(JSON.stringify({ candidates: [{ content: { parts: [{ text: "{}" }] }, finishReason: "STOP" }] }), { status: 200 });
+    const seen: string[] = [];
+    vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    vi.stubGlobal("fetch", vi.fn(async (url: string, init: RequestInit) => {
+      seen.push(`${url.split("/models/")[1].split(":")[0]} ${JSON.parse(String(init.body)).generationConfig.thinkingConfig ? "think" : "plain"}`);
+      if (url.includes("big-model")) {
+        const e = new Error("timeout");
+        e.name = "TimeoutError";
+        throw e;
+      }
+      return ok();
+    }));
+    const client = geminiClient("k", { fallbackModel: () => "small-model" });
+    const r = await client.create({ model: "big-model", max_tokens: 10, output_config: { effort: "medium" }, messages: [{ role: "user", content: "x" }] } as unknown as CreateParams);
+    expect(r.model).toBe("small-model");
+    expect(seen).toEqual(["big-model think", "small-model think"]);
+
+    seen.length = 0;
+    vi.stubGlobal("fetch", vi.fn(async (url: string, init: RequestInit) => {
+      const thinking = !!JSON.parse(String(init.body)).generationConfig.thinkingConfig;
+      seen.push(thinking ? "think" : "plain");
+      return thinking ? new Response('{"error":{"message":"thinking_level is not supported"}}', { status: 400 }) : ok();
+    }));
+    await client.create({ model: "small-model", max_tokens: 10, output_config: { effort: "low" }, messages: [{ role: "user", content: "x" }] } as unknown as CreateParams);
+    expect(seen).toEqual(["think", "plain"]);
+
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => (url.includes("big-model") ? new Response("{}", { status: 404 }) : ok())));
+    expect((await client.create({ model: "big-model", max_tokens: 10, messages: [{ role: "user", content: "x" }] } as CreateParams)).model).toBe("small-model");
+
+    vi.stubGlobal("fetch", vi.fn(async () => { const e = new Error("t"); e.name = "TimeoutError"; throw e; }));
+    await expect(geminiClient("k").create({ model: "m", max_tokens: 1, messages: [{ role: "user", content: "x" }] } as CreateParams)).rejects.toMatchObject({ status: 504 });
   });
 });

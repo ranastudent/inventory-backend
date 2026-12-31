@@ -53,7 +53,7 @@ export function getAiClient(): AiClient {
   const provider = aiProvider();
   if (!provider) throw new HttpError(503, AI_NOT_CONFIGURED);
   if (provider === "gemini") {
-    realGemini ??= geminiClient(process.env.GEMINI_API_KEY!);
+    realGemini ??= geminiClient(process.env.GEMINI_API_KEY!, { fallbackModel: aiModels.fast });
     return realGemini;
   }
   if (!real) {
