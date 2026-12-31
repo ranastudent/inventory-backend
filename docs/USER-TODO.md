@@ -18,7 +18,7 @@ Notifications are written to the server log by default (`NOTIFIER=log`). To send
 - [ ] On Render set `NOTIFIER=resend`, `RESEND_API_KEY=<key>`, `NOTIFY_FROM_EMAIL=<verified sender>`.
 
 ## AI features (Phase 2+)
-AI endpoints (`/api/ai/*`) return 503 until a key is configured; everything else works without it. `GEMINI_API_KEY` is set on Render (31 Dec 2026) and was checked live: chat with tools in Bangla and English, the daily summary and memo photo scanning all work. A memo photo takes about a minute on the free tier.
+AI endpoints (`/api/ai/*`) return 503 until a key is configured; everything else works without it. `GEMINI_API_KEY` is set on Render (31 Dec 2026) and was checked live: chat with tools in Bangla and English, the daily summary and memo photo scanning all work. On Render `GEMINI_MODEL_SMART=gemini-3.5-flash-lite` is set (chosen by the owner, 31 Dec 2026): a memo photo now takes about 6 seconds instead of about a minute on `gemini-3.6-flash`, and read the test memo correctly. Remove that variable to go back to the bigger model if handwritten memos are misread.
 Set **one** of the two keys:
 - [x] **Free: Google Gemini.** At https://aistudio.google.com sign in with a Google account → **Get API key** → **Create API key**. Render → `stocksathi-api` → Environment: set `GEMINI_API_KEY`.
   - Free-tier limits are per model and per day (check them in AI Studio → Rate limits); when they run out, AI answers 503 "free limit used up" until the next day (midnight US Pacific time).
