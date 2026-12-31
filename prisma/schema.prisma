@@ -38,6 +38,11 @@ enum ChatChannel {
   WHATSAPP
 }
 
+enum BusinessType {
+  GENERAL
+  PHARMACY
+}
+
 enum PurchaseOrderStatus {
   DRAFT
   APPROVED
@@ -110,32 +115,37 @@ enum PartyType {
 }
 
 model Business {
-  id                   String    @id @default(cuid())
+  id                   String       @id @default(cuid())
   name                 String
   phone                String?
   address              String?
-  currency             String    @default("BDT")
+  currency             String       @default("BDT")
   // Settings (Phase 2)
-  vatPercent           Decimal   @default(0) @db.Decimal(5, 2)
+  vatPercent           Decimal      @default(0) @db.Decimal(5, 2)
   invoiceFooter        String?
-  language             String    @default("bn")
-  aiDailyLimit         Int       @default(50)
+  language             String       @default("bn")
+  aiDailyLimit         Int          @default(50)
   defaultWarehouseId   String?
-  dueReminderDays      Int       @default(7)
-  largeAdjustmentValue Decimal   @default(5000) @db.Decimal(14, 2)
-  oddHourStart         Int       @default(23)
-  oddHourEnd           Int       @default(6)
+  dueReminderDays      Int          @default(7)
+  largeAdjustmentValue Decimal      @default(5000) @db.Decimal(14, 2)
+  oddHourStart         Int          @default(23)
+  oddHourEnd           Int          @default(6)
   // SaaS (Phase 4)
-  plan                 Plan      @default(FREE)
+  plan                 Plan         @default(FREE)
   planExpiresAt        DateTime?
-  suspended            Boolean   @default(false)
+  suspended            Boolean      @default(false)
   // Loyalty (Phase 5): 1 point per loyaltyEarnPer taka spent; 1 point = loyaltyPointValue taka
-  loyaltyEnabled       Boolean   @default(false)
-  loyaltyEarnPer       Decimal   @default(100) @db.Decimal(14, 2)
-  loyaltyPointValue    Decimal   @default(1) @db.Decimal(14, 2)
-  loyaltyMinRedeem     Int       @default(0)
-  createdAt            DateTime  @default(now())
-  updatedAt            DateTime  @updatedAt
+  loyaltyEnabled       Boolean      @default(false)
+  loyaltyEarnPer       Decimal      @default(100) @db.Decimal(14, 2)
+  loyaltyPointValue    Decimal      @default(1) @db.Decimal(14, 2)
+  loyaltyMinRedeem     Int          @default(0)
+  businessType         BusinessType @default(GENERAL)
+  rxEnforce            Boolean      @default(true)
+  isDemo               Boolean      @default(false)
+  demoExpiresAt        DateTime?
+  demoIpHash           String?
+  createdAt            DateTime     @default(now())
+  updatedAt            DateTime     @updatedAt
 
   users             User[]
   categories        Category[]
@@ -170,24 +180,36 @@ model Business {
   cashEntries       CashEntry[]
   dayCloses         DayClose[]
   installmentPlans  InstallmentPlan[]
+  sessions          UserSession[]
+  apiKeys           ApiKey[]
+  webhookEndpoints  WebhookEndpoint[]
+  prescriptions     Prescription[]
   chatbotConfig     ChatbotConfig?
   chatConversations ChatConversation[]
   orderRequests     OrderRequest[]
 }
 
 model User {
-  id                String   @id @default(cuid())
-  businessId        String
-  business          Business @relation(fields: [businessId], references: [id], onDelete: Cascade)
-  name              String
-  email             String   @unique
-  passwordHash      String
-  role              Role     @default(STAFF)
-  active            Boolean  @default(true)
+  id                   String        @id @default(cuid())
+  businessId           String
+  business             Business      @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  name                 String
+  email                String        @unique
+  passwordHash         String
+  role                 Role          @default(STAFF)
+  active               Boolean       @default(true)
   // Sales commission % for the staff report (Phase 5)
-  commissionPercent Decimal  @default(0) @db.Decimal(5, 2)
-  createdAt         DateTime @default(now())
-  updatedAt         DateTime @updatedAt
+  commissionPercent    Decimal       @default(0) @db.Decimal(5, 2)
+  totpSecret           String?
+  totpPending          String?
+  totpEnabled          Boolean       @default(false)
+  totpLastStep         Int?
+  recoveryCodes        String[]      @default([])
+  twoFactorFailures    Int           @default(0)
+  twoFactorLockedUntil DateTime?
+  sessions             UserSession[]
+  createdAt            DateTime      @default(now())
+  updatedAt            DateTime      @updatedAt
 
   @@index([businessId])
 }
@@ -265,6 +287,11 @@ model Product {
   stock               Decimal              @default(0) @db.Decimal(14, 3)
   reorderLevel        Decimal              @default(0) @db.Decimal(14, 3)
   active              Boolean              @default(true)
+  genericName         String?
+  strength            String?
+  dosageForm          String?
+  manufacturer        String?
+  rxRequired          Boolean              @default(false)
   // Phase 3: variants are full products pointing at a parent (template) product
   parentId            String?
   parent              Product?             @relation("Variants", fields: [parentId], references: [id], onDelete: SetNull)
@@ -380,6 +407,7 @@ model Sale {
   pointsRedeemed Int           @default(0)
   pointsDiscount Decimal       @default(0) @db.Decimal(14, 2)
   pointsEarned   Int           @default(0)
+  prescriptionId String?
   createdAt      DateTime      @default(now())
   items          SaleItem[]
   returns        SaleReturn[]
@@ -1039,4 +1067,94 @@ model Installment {
   paidAt     DateTime?
 
   @@index([planId, seq])
+}
+
+// ---------------- Phase 6 ----------------
+model UserSession {
+  id         String    @id @default(cuid())
+  userId     String
+  user       User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  businessId String
+  business   Business  @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  ip         String?
+  userAgent  String?
+  createdAt  DateTime  @default(now())
+  lastSeenAt DateTime  @default(now())
+  expiresAt  DateTime
+  revokedAt  DateTime?
+
+  @@index([userId, revokedAt])
+}
+
+model ApiKey {
+  id          String    @id @default(cuid())
+  businessId  String
+  business    Business  @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  name        String
+  prefix      String
+  keyHash     String    @unique
+  role        Role      @default(MANAGER)
+  readOnly    Boolean   @default(true)
+  createdById String?
+  lastUsedAt  DateTime?
+  revokedAt   DateTime?
+  createdAt   DateTime  @default(now())
+
+  @@index([businessId])
+}
+
+model WebhookEndpoint {
+  id          String            @id @default(cuid())
+  businessId  String
+  business    Business          @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  url         String
+  secret      String
+  events      String[]
+  active      Boolean           @default(true)
+  description String?
+  failures    Int               @default(0)
+  lastStatus  Int?
+  lastError   String?
+  lastSentAt  DateTime?
+  createdAt   DateTime          @default(now())
+  deliveries  WebhookDelivery[]
+
+  @@index([businessId])
+}
+
+model WebhookDelivery {
+  id             String          @id @default(cuid())
+  endpointId     String
+  endpoint       WebhookEndpoint @relation(fields: [endpointId], references: [id], onDelete: Cascade)
+  event          String
+  payload        Json
+  status         String          @default("PENDING")
+  attempts       Int             @default(0)
+  responseStatus Int?
+  error          String?
+  nextAttemptAt  DateTime        @default(now())
+  deliveredAt    DateTime?
+  createdAt      DateTime        @default(now())
+
+  @@index([status, nextAttemptAt])
+  @@index([endpointId, createdAt])
+}
+
+model Prescription {
+  id          String    @id @default(cuid())
+  businessId  String
+  business    Business  @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  customerId  String?
+  patientName String
+  patientAge  Int?
+  doctorName  String?
+  doctorRegNo String?
+  issuedAt    DateTime?
+  notes       String?
+  image       Bytes?
+  imageType   String?
+  userId      String?
+  createdAt   DateTime  @default(now())
+
+  @@index([businessId, createdAt])
 }

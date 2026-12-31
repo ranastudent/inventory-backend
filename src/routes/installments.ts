@@ -13,6 +13,7 @@ import { startOfBdDay } from "../lib/time";
 import { requireFeature } from "../services/plans";
 import { allocateToInstallments, scheduleDates, splitAmount } from "../services/installments";
 import { recordCash } from "../services/cashbook";
+import { emitEvent } from "../services/webhooks";
 
 export const installmentsRouter = Router();
 installmentsRouter.use(requireFeature("installments"));
@@ -164,6 +165,7 @@ installmentsRouter.post("/:id/pay", async (req, res) => {
       }
     });
     await recordCash(tx, { businessId, method: payment.method, amount: payment.amount, direction: "IN", refType: "PAYMENT", refId: payment.id, note: plan.customer.name, userId: req.user!.id });
+    await emitEvent(tx, businessId, "payment.created", { id: payment.id, partyType: "CUSTOMER", customerId: plan.customerId, party: plan.customer.name, amount: payment.amount, method: payment.method, date: payment.date, installmentPlanId: plan.id });
     const alloc = await allocateToInstallments(tx, businessId, plan.customerId, data.amount, plan.id);
     await logActivity(tx, req, "create", "payment", payment.id, { partyType: "CUSTOMER", party: plan.customer.name, amount: data.amount.toString(), installmentPlan: plan.id });
     return { payment, ...alloc };

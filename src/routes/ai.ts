@@ -3,7 +3,7 @@ import { z } from "zod";
 import type Anthropic from "@anthropic-ai/sdk";
 import { prisma } from "../lib/prisma";
 import { HttpError } from "../lib/errors";
-import { bid, requireRole } from "../middleware/auth";
+import { bid, blockDemo, requireRole } from "../middleware/auth";
 import { aiAvailable, aiCreate, aiModels, consumeAiQuota, textOf } from "../lib/ai";
 import { bdDateKey } from "../lib/time";
 import { runTool, toolsFor } from "../services/aiTools";
@@ -21,7 +21,7 @@ export function requireAi(_req: Request, _res: Response, next: NextFunction) {
   }
   next();
 }
-aiRouter.use(requireAi);
+aiRouter.use(blockDemo, requireAi);
 
 aiRouter.get("/status", async (req, res) => {
   const businessId = bid(req);

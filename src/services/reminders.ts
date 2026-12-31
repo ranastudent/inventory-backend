@@ -23,7 +23,7 @@ export async function remindCustomer(businessId: string, customerId: string) {
 
 /** Automatic due reminders: every customer with due and a phone, at most once per business.dueReminderDays. */
 export async function runDueReminders(now = new Date()) {
-  const businesses = await prisma.business.findMany({ where: { dueReminderDays: { gt: 0 } }, select: { id: true, dueReminderDays: true } });
+  const businesses = await prisma.business.findMany({ where: { dueReminderDays: { gt: 0 }, isDemo: false }, select: { id: true, dueReminderDays: true } });
   const results = [];
   for (const b of businesses) {
     const cutoff = addDays(now, -b.dueReminderDays);

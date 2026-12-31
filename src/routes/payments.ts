@@ -10,6 +10,7 @@ import { pageQuery, paging, zDate, zId, zMoney, zOptText, zPaymentMethod } from 
 import { parseRange } from "../lib/time";
 import { recordCash } from "../services/cashbook";
 import { allocateToInstallments } from "../services/installments";
+import { emitEvent } from "../services/webhooks";
 
 export const paymentsRouter = Router();
 
@@ -78,6 +79,7 @@ paymentsRouter.post("/", async (req, res) => {
       note: partyName,
       userId: req.user!.id
     });
+    await emitEvent(tx, businessId, "payment.created", { id: p.id, partyType: p.partyType, customerId: p.customerId, supplierId: p.supplierId, party: partyName, amount: p.amount, method: p.method, date: p.date });
     await logActivity(tx, req, "create", "payment", p.id, {
       partyType: data.partyType,
       party: partyName,

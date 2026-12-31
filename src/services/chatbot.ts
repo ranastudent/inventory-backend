@@ -8,6 +8,7 @@ import { aiAvailable, aiCreate, aiModels, consumeAiQuota, textOf } from "../lib/
 import { assertWithinLimit } from "./plans";
 import { extractPhone, findItems, isBangla } from "./textOrder";
 import { normalizeBdPhone } from "../lib/sms";
+import { emitEvent } from "./webhooks";
 
 export function newChannelKey() {
   return crypto.randomBytes(12).toString("base64url");
@@ -180,6 +181,7 @@ async function decide(config: ChatbotConfig, conv: ChatConversation, text: strin
     const order = await prisma.orderRequest.create({
       data: { businessId, conversationId: conv.id, source: conv.channel, customerName: conv.customerName, phone, items: lines, estimatedTotal: total.toFixed(2) }
     });
+    await emitEvent(prisma, businessId, "order_request.created", { id: order.id, source: order.source, customerName: order.customerName, phone: order.phone, items: lines, estimatedTotal: order.estimatedTotal });
     await prisma.alert.create({
       data: { businessId, type: "ORDER_REQUEST", severity: "INFO", entity: "order_request", entityId: order.id, message: `New ${conv.channel.toLowerCase()} order request: ${lines.map((l) => `${l.quantity} ${l.unit ?? ""} ${l.name}`).join(", ")} (≈৳${total.toFixed(2)})` }
     });

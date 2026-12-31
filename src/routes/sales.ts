@@ -17,6 +17,7 @@ import { assertWithinLimit } from "../services/plans";
 import { recordCash } from "../services/cashbook";
 import { checkCoupon, customerPriceResolver, pointsEarnedFor, redemptionValue, useCoupon } from "../services/pricing";
 import { assertFeature, hasFeature } from "../services/plans";
+import { emitEvent } from "../services/webhooks";
 
 export const salesRouter = Router();
 
@@ -37,6 +38,7 @@ export const saleCreateSchema = z.object({
     .max(500),
   discount: zMoney().optional(),
   couponCode: z.string().trim().min(1).max(40).optional(),
+  prescriptionId: zId.optional().nullable(),
   redeemPoints: z.number().int().min(1).optional(),
   vat: zMoney().optional(),
   paid: zMoney().optional(),
@@ -106,6 +108,19 @@ export async function createSale(tx: Prisma.TransactionClient, businessId: strin
     if (!customer) throw badRequest("Customer not found");
   }
   const products = await loadProducts(tx, businessId, data.items.map((i) => i.productId));
+  // Pharmacy: prescription-only medicines need a prescription on file
+  const rxItems = [...products.values()].filter((p) => p.rxRequired);
+  let prescriptionId: string | null = null;
+  if (data.prescriptionId || rxItems.length) {
+    const biz = await tx.business.findUniqueOrThrow({ where: { id: businessId }, select: { businessType: true, rxEnforce: true } });
+    if (data.prescriptionId) {
+      const rx = await tx.prescription.findFirst({ where: { id: data.prescriptionId, businessId } });
+      if (!rx) throw badRequest("Prescription not found");
+      prescriptionId = rx.id;
+    } else if (biz.businessType === "PHARMACY" && biz.rxEnforce) {
+      throw badRequest(`A prescription is required for: ${rxItems.map((p) => p.name).join(", ")}`, { rxRequired: rxItems.map((p) => p.id) });
+    }
+  }
   const listPrice = await customerPriceResolver(tx, businessId, customer, data.items.map((i) => i.productId));
 
   const lines = data.items.map((i) => {
@@ -191,6 +206,7 @@ export async function createSale(tx: Prisma.TransactionClient, businessId: strin
       note: data.note ?? null,
       userId,
       couponCode,
+      prescriptionId,
       couponDiscount,
       pointsRedeemed: data.redeemPoints ?? 0,
       pointsDiscount
@@ -254,6 +270,28 @@ export async function createSale(tx: Prisma.TransactionClient, businessId: strin
     await tx.customer.update({ where: { id: customer!.id }, data: { balanceDue: { increment: due } } });
   }
   const full = await tx.sale.findUniqueOrThrow({ where: { id: sale.id }, include: saleInclude });
+  await emitEvent(tx, businessId, "sale.created", {
+    id: full.id,
+    invoiceNo: full.invoiceNo,
+    date: full.date,
+    customer: full.customer ? { id: full.customer.id, name: full.customer.name, phone: full.customer.phone } : null,
+    items: full.items.map((i) => ({ productId: i.productId, name: products.get(i.productId)?.name, quantity: i.quantity, unitPrice: i.unitPrice, total: i.total })),
+    subtotal: full.subtotal,
+    discount: full.discount,
+    vat: full.vat,
+    total: full.total,
+    paid: full.paid,
+    due: full.due,
+    paymentMethod: full.paymentMethod
+  });
+  // Products that crossed their reorder level with this sale
+  for (const l of lines) {
+    const p = products.get(l.productId)!;
+    const after = await tx.product.findUniqueOrThrow({ where: { id: p.id }, select: { stock: true, reorderLevel: true, name: true, sku: true } });
+    if (after.reorderLevel.greaterThan(0) && after.stock.lessThanOrEqualTo(after.reorderLevel) && after.stock.add(l.quantity).greaterThan(after.reorderLevel)) {
+      await emitEvent(tx, businessId, "stock.low", { productId: p.id, name: after.name, sku: after.sku, stock: after.stock, reorderLevel: after.reorderLevel });
+    }
+  }
   return { ...full, profit: full.total.sub(full.vat).sub(full.costTotal), change };
 }
 

@@ -20,7 +20,7 @@ export async function nearExpiry(businessId: string, days = 30) {
 
 /** Creates NEAR_EXPIRY / EXPIRED alerts (once per batch per week). */
 export async function runExpiryAlerts(days = 30) {
-  const businesses = await prisma.business.findMany({ select: { id: true } });
+  const businesses = await prisma.business.findMany({ where: { isDemo: false }, select: { id: true } });
   const results = [];
   const weekAgo = addDays(new Date(), -7);
   for (const b of businesses) {

@@ -83,7 +83,9 @@ export async function sendSms(o: { businessId: string; to: string; message: stri
   let result: { delivered: boolean; error?: string };
   try {
     await assertWithinLimit(prisma, o.businessId, "smsPerMonth");
-    result = phone ? await provider.send(phone, o.message) : { delivered: false, error: "Invalid Bangladeshi mobile number" };
+    const biz = await prisma.business.findUnique({ where: { id: o.businessId }, select: { isDemo: true } });
+    // Demo businesses never send real SMS
+    result = biz?.isDemo ? { delivered: false, error: "SMS is not sent from the demo" } : phone ? await provider.send(phone, o.message) : { delivered: false, error: "Invalid Bangladeshi mobile number" };
   } catch (e) {
     if (!(e instanceof HttpError) || e.status !== 402) throw e;
     result = { delivered: false, error: e.message };

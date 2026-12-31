@@ -44,6 +44,7 @@ export function dailySummaryText(businessName: string, s: DailySummary) {
 /** Owner of each business (first OWNER user) */
 export async function businessesWithOwner() {
   const businesses = await prisma.business.findMany({
+    where: { isDemo: false },
     include: { users: { where: { role: "OWNER", active: true }, take: 1, select: { email: true, name: true } } }
   });
   return businesses.map((b) => ({ id: b.id, name: b.name, phone: b.phone, owner: b.users[0] ?? null }));

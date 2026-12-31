@@ -7,7 +7,7 @@ The same contract is served as JSON at `GET /api/meta/docs`; `GET /api/meta` rep
 ## Conventions
 
 - Base URL: https://stocksathi-api.onrender.com. JSON in and out.
-- Auth: `Authorization: Bearer <token>` from /api/auth/login or /register. Every business route is scoped to the token's business.
+- Auth: `Authorization: Bearer <token>` from /api/auth/login, /login/2fa, /register or /api/demo. Every business route is scoped to the token's business. A 401 after logout, password change or revoke means: send the user to the login screen. PRO businesses can also use API keys (`X-API-Key`).
 - Money and quantities are returned as Decimal STRINGS (e.g. "120.50", "3.000"). Send them as numbers or numeric strings.
 - Dates are ISO-8601 UTC strings. `from`/`to` query values accept YYYY-MM-DD, interpreted as Bangladesh (UTC+6) calendar days; `to` is inclusive.
 - Lists return { items, total, page, pageSize } unless noted.
@@ -1319,3 +1319,251 @@ VAT collected and refunded. Access: **OWNER,MANAGER**.
 Users gain commissionPercent. Access: **OWNER**.
 - Body: `Phase 1 fields + { commissionPercent? (0-100) }`
 - Response: `User`
+
+## Phase 6 - Pharmacy edition and demo, two-step login, sessions, backup, API keys and webhooks
+
+### `POST /api/auth/login`
+
+Log in (two-step aware). Access: **public**.
+- Body: `{ email, password }`
+- Response: `{ token, user: { ..., twoFactorEnabled }, business: { id, name, businessType, isDemo, demoExpiresAt } } | { twoFactorRequired: true, challengeToken, expiresInSeconds: 300 }`
+- Notes: When two-step login is on, show a 6-digit code box and call POST /api/auth/login/2fa. register also accepts businessType?=GENERAL|PHARMACY. Every login is a session (see /api/auth/sessions).
+
+### `POST /api/auth/login/2fa`
+
+Second step of login. Access: **public**.
+- Body: `{ challengeToken, code (6 digits from the app, or a recovery code) }`
+- Response: `{ token, user, business, recoveryCodesLeft? }`
+- Notes: 401 wrong code or expired step; 429 after 5 wrong codes (15 minutes). A code works only once.
+
+### `GET /api/auth/2fa`
+
+Two-step login status. Access: **any**.
+- Response: `{ enabled, recoveryCodesLeft, setupPending }`
+
+### `POST /api/auth/2fa/setup`
+
+Start two-step login setup. Access: **any**.
+- Response: `{ secret, otpauthUri }`
+- Notes: Show otpauthUri as a QR code for Google Authenticator / Microsoft Authenticator / Authy, plus the secret for typing. Not active until enable.
+
+### `POST /api/auth/2fa/enable`
+
+Confirm setup with a code. Access: **any**.
+- Body: `{ code }`
+- Response: `{ enabled: true, recoveryCodes: string[10] }`
+- Notes: Show the recovery codes once and ask the user to write them down. Other sessions are logged out.
+
+### `POST /api/auth/2fa/disable`
+
+Turn off two-step login. Access: **any**.
+- Body: `{ password, code }`
+- Response: `{ enabled: false }`
+
+### `POST /api/auth/2fa/recovery-codes`
+
+New recovery codes (old ones stop working). Access: **any**.
+- Body: `{ code }`
+- Response: `{ recoveryCodes }`
+
+### `GET /api/auth/sessions`
+
+Devices I am logged in on. Access: **any**.
+- Response: `{ id, device, ip, createdAt, lastSeenAt, expiresAt, current }[]`
+
+### `DELETE /api/auth/sessions/:id`
+
+Log out one device. Access: **any**.
+- Response: `204`
+
+### `POST /api/auth/sessions/revoke-others`
+
+Log out all other devices. Access: **any**.
+- Response: `{ revoked }`
+
+### `POST /api/auth/logout`
+
+Log out this device (the token stops working). Access: **any**.
+- Response: `204`
+
+### `POST /api/auth/change-password`
+
+Change my password; other devices are logged out. Access: **any**.
+- Body: `{ currentPassword, newPassword (min 8) }`
+- Response: `{ changed, otherSessionsEnded }`
+
+### `GET /api/users/:id/sessions`
+
+A member's devices. Access: **OWNER**.
+- Response: `Session[]`
+
+### `DELETE /api/users/:id/sessions`
+
+Log a member out everywhere. Access: **OWNER**.
+- Response: `{ revoked }`
+- Notes: Deactivating a user or setting a new password for them also ends their sessions; role changes apply immediately.
+
+### `POST /api/users/:id/2fa/reset`
+
+Turn off a member's two-step login (lost phone). Access: **OWNER**.
+- Response: `{ twoFactorEnabled: false }`
+
+### `GET /api/developer/api-keys`
+
+API keys (PRO). Access: **OWNER**.
+- Response: `{ id, name, prefix, role, readOnly, lastUsedAt, revokedAt, createdAt }[]`
+
+### `POST /api/developer/api-keys`
+
+Create an API key (shown once). Access: **OWNER**.
+- Body: `{ name, role?=MANAGER|STAFF, readOnly?=true }`
+- Response: `ApiKey + { key }`
+- Notes: Use as `X-API-Key: ss_live_...` or `Authorization: Bearer ss_live_...` on any business endpoint. Keys act with their role, read-only keys allow only GET, and keys cannot reach /api/developer, /api/users, /api/backup or /api/auth. Max 10 active.
+
+### `DELETE /api/developer/api-keys/:id`
+
+Revoke an API key. Access: **OWNER**.
+- Response: `204`
+
+### `GET /api/developer/events`
+
+Webhook events and signature format. Access: **OWNER**.
+- Response: `{ events, signature, retries }`
+
+### `GET /api/developer/webhooks`
+
+Webhook endpoints. Access: **OWNER**.
+- Response: `{ id, url, events, active, description, failures, lastStatus, lastError, lastSentAt }[]`
+
+### `POST /api/developer/webhooks`
+
+Add a webhook endpoint (secret shown once). Access: **OWNER**.
+- Body: `{ url (https), events: ('sale.created'|'sale_return.created'|'purchase.created'|'payment.created'|'stock.low'|'order_request.created'|'*')[], description?, active? }`
+- Response: `Webhook + { secret }`
+- Notes: POST JSON { id, event, createdAt, businessId, data }. Headers X-StockSathi-Event, -Delivery, -Timestamp and -Signature = 'sha256=' + HMAC-SHA256(secret, timestamp + '.' + body). Private/local addresses are refused. Max 5.
+
+### `PUT /api/developer/webhooks/:id`
+
+Edit a webhook endpoint. Access: **OWNER**.
+- Body: `{ url?, events?, description?, active? }`
+- Response: `Webhook`
+
+### `DELETE /api/developer/webhooks/:id`
+
+Delete a webhook endpoint. Access: **OWNER**.
+- Response: `204`
+
+### `POST /api/developer/webhooks/:id/rotate-secret`
+
+New signing secret. Access: **OWNER**.
+- Response: `{ secret }`
+
+### `POST /api/developer/webhooks/:id/test`
+
+Send a ping now. Access: **OWNER**.
+- Response: `{ delivered, responseStatus, error }`
+
+### `GET /api/developer/webhooks/:id/deliveries`
+
+Delivery log. Access: **OWNER**.
+
+- Query: `page?=1, pageSize?=20 (max 200), status?=PENDING|SENDING|DELIVERED|FAILED`
+- Response: `{ items: { id, event, payload, status, attempts, responseStatus, error, nextAttemptAt, deliveredAt, createdAt }[], total, page, pageSize }`
+
+### `POST /api/developer/deliveries/:id/redeliver`
+
+Send a delivery again now. Access: **OWNER**.
+- Response: `{ delivered, responseStatus, error }`
+
+### `GET /api/backup`
+
+Download all business data. Access: **OWNER**.
+
+- Query: `format?=json|xlsx`
+- Response: `JSON { format: 'stocksathi-backup', version, exportedAt, business, counts, excluded, tables: { products, sales (with items), ... } } or an .xlsx workbook`
+- Notes: Never includes password hashes, 2FA secrets, API keys, webhook secrets, courier credentials, chat tokens or prescription images.
+
+### `PUT /api/settings`
+
+Settings gain pharmacy mode. Access: **OWNER**.
+- Body: `earlier fields + { businessType?=GENERAL|PHARMACY, rxEnforce? }`
+- Response: `Settings + { businessType, rxEnforce, isDemo, demoExpiresAt }`
+
+### `POST /api/products`
+
+Products gain medicine fields. Access: **OWNER,MANAGER**.
+- Body: `earlier fields + { genericName?, strength?, dosageForm?, manufacturer?, rxRequired? }`
+- Response: `Product`
+- Notes: Also on PUT /api/products/:id. GET /api/products?q= also matches the generic name.
+
+### `POST /api/sales`
+
+Sales gain prescriptionId. Access: **any**.
+- Body: `earlier fields + { prescriptionId? }`
+- Response: `Sale + { prescriptionId }`
+- Notes: In a PHARMACY with rxEnforce on, selling an rxRequired product without prescriptionId returns 400 with details.rxRequired = product ids.
+
+### `GET /api/pharmacy/search`
+
+Find medicines by brand or generic name. Access: **any**.
+
+- Query: `q, inStock?=true`
+- Response: `{ q, count, groups: { genericName, products: Medicine[] }[] }`
+- Notes: All /api/pharmacy routes need businessType PHARMACY (400 otherwise).
+
+### `GET /api/pharmacy/alternatives/:productId`
+
+Other brands of the same generic and strength. Access: **any**.
+- Response: `{ product, alternatives: (Medicine + { priceDifference, inStock })[], otherStrengths, note }`
+- Notes: In-stock first, then cheapest.
+
+### `POST /api/pharmacy/prescriptions`
+
+Save a prescription. Access: **any**.
+- Body: `{ patientName, patientAge?, customerId?, doctorName?, doctorRegNo?, issuedAt?, notes?, image? (data URL or base64 JPEG/PNG/WebP, max 1.5 MB) }`
+- Response: `Prescription + { hasImage }`
+
+### `GET /api/pharmacy/prescriptions`
+
+Prescriptions. Access: **any**.
+
+- Query: `page?=1, pageSize?=20 (max 200), q? (patient or doctor), customerId?`
+- Response: `{ items: Prescription[], total, page, pageSize }`
+
+### `GET /api/pharmacy/prescriptions/:id`
+
+Prescription with its sales. Access: **any**.
+- Response: `Prescription + { sales: { id, invoiceNo, date, total }[] }`
+
+### `GET /api/pharmacy/prescriptions/:id/image`
+
+Prescription photo. Access: **any**.
+- Response: `image bytes`
+
+### `GET /api/pharmacy/dashboard`
+
+Expiry buckets, prescriptions and top generics. Access: **any**.
+- Response: `{ expiry: { expired, within30Days, within60Days, within90Days: { batches, value, items } }, last30Days: { prescriptionSales, prescriptions }, topGenerics, productsWithoutGenericName }`
+
+### `GET /api/demo/types`
+
+Demo shop types. Access: **public**.
+- Response: `{ hours: 24, plan: 'PRO', types: { type, name, description }[] }`
+
+### `POST /api/demo`
+
+Open a private demo shop with 30 days of sample data. Access: **public**.
+- Body: `{ type?=pharmacy|general }`
+- Response: `{ token, user, business: { ..., isDemo: true }, expiresAt, note }`
+- Notes: Use the token like a login. The shop is on PRO and is deleted after 24 hours. SMS, AI, API keys/webhooks, courier/chatbot setup, adding users, 2FA and password change are off (403). 5 per network per hour (429).
+
+### `POST /api/cron/demo-cleanup`
+
+Delete expired demo shops. Access: **cron**.
+- Response: `{ job, deleted }`
+
+### `POST /api/cron/webhooks`
+
+Send due webhook retries. Access: **cron**.
+- Response: `{ job, sent }`
+- Notes: The server also does this every 30 seconds while it is awake.

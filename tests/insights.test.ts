@@ -112,7 +112,8 @@ describe("users and activity", () => {
     expect(actions).toContain("purchase:create");
     expect(actions).toContain("product:create");
     expect(res.body.items[0].userName).toBeTruthy();
-    expect((await authed(staff).get("/api/activity")).status).toBe(403);
+    // This staff user was deactivated in the previous test: since Phase 6 their token stops working at once
+    expect((await authed(staff).get("/api/activity")).status).toBe(401);
   });
 });
 

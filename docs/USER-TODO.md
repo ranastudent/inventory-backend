@@ -48,3 +48,11 @@ The website chat (`/api/public/chat/:key`) works now. For Facebook Messenger and
 - [ ] Webhook: callback URL and verify token come from `GET /api/chatbot/settings` (`urls.messengerWebhook` / `urls.whatsappWebhook`, `verifyToken`). Subscribe to `messages`.
 - [ ] Save the Page access token (Messenger) or the WhatsApp token and phone number id with `PUT /api/chatbot/settings`. Without them the bot's replies are stored but not delivered.
 - [ ] Recommended: set `META_APP_SECRET` (App settings → Basic → App secret) on Render so webhook signatures are verified.
+
+## Phase 6: security, pharmacy, demo, developer tools
+Nothing is required; all of it works on the free Render/Neon setup.
+- [ ] **Do not change `JWT_SECRET` on Render** without first adding `SECRETS_KEY` with the old `JWT_SECRET` value: two-step login secrets and webhook signing secrets are encrypted with a key derived from it. (Changing it also logs everyone out.)
+- The daily GitHub Actions schedule now also runs `demo-cleanup` and `webhooks` (needs the `CRON_SECRET` repository secret above). Without it, expired demos are still removed whenever someone opens a new demo, and webhook retries are sent while the server is awake.
+- Render's free server sleeps after 15 minutes without traffic, so the first demo of the day can take ~1 minute while it wakes up.
+- Demo shops are private to each visitor, on the PRO plan, and deleted after 24 hours. SMS, AI, API keys/webhooks, courier and chatbot setup, adding users, 2FA and password change are switched off in demos. Each network can open 5 demos per hour; at most 300 run at once.
+- Prescription photos are stored in the database (max 1.5 MB each). Neon's free tier has 0.5 GB of storage; ask shops to send compressed photos.

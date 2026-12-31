@@ -13,6 +13,7 @@ import { nextNumber } from "../lib/sequence";
 import { dec, minDec, money, qty, sum } from "../lib/decimal";
 import { parseRange } from "../lib/time";
 import { recordCash } from "../services/cashbook";
+import { emitEvent } from "../services/webhooks";
 
 const itemsSchema = z
   .array(
@@ -192,6 +193,7 @@ saleReturnsRouter.post("/", async (req, res) => {
         await tx.loyaltyTransaction.create({ data: { businessId, customerId: sale.customerId, saleId: sale.id, type: "RETURN", points: -take, note: returnNo } });
       }
     }
+    await emitEvent(tx, businessId, "sale_return.created", { id: created.id, returnNo, saleId: sale.id, invoiceNo: sale.invoiceNo, amount, refunded, dueAdjusted, date: created.date });
     await logActivity(tx, req, "create", "sale_return", created.id, { returnNo, invoiceNo: sale.invoiceNo, amount: amount.toString() });
     return tx.saleReturn.findUniqueOrThrow({ where: { id: created.id }, include: saleReturnInclude });
   });

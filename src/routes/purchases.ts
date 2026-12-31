@@ -14,6 +14,7 @@ import { nextNumber } from "../lib/sequence";
 import { money, sum } from "../lib/decimal";
 import { parseRange } from "../lib/time";
 import { recordCash } from "../services/cashbook";
+import { emitEvent } from "../services/webhooks";
 
 export const purchasesRouter = Router();
 purchasesRouter.use(requireRole("OWNER", "MANAGER"));
@@ -171,6 +172,7 @@ export async function createPurchase(tx: Prisma.TransactionClient, req: Request,
       await tx.supplier.update({ where: { id: data.supplierId! }, data: { balanceDue: { increment: due } } });
     }
     await logActivity(tx, req, "create", "purchase", created.id, { invoiceNo, total: total.toString(), due: due.toString() });
+    await emitEvent(tx, businessId, "purchase.created", { id: created.id, invoiceNo, supplierId: data.supplierId ?? null, date: created.date, total, paid, due, items: lines.map((l) => ({ productId: l.productId, quantity: l.quantity })) });
     return tx.purchase.findUniqueOrThrow({
       where: { id: created.id },
       include: { supplier: true, items: { include: { product: { select: { id: true, name: true, sku: true, unit: true } } } } }

@@ -32,11 +32,15 @@ import { cashbookRouter } from "./cashbook";
 import { installmentsRouter } from "./installments";
 import { labelsRouter } from "./labels";
 import { advancedReportsRouter } from "./advancedReports";
+import { apiKeyGuard, developerRouter } from "./developer";
+import { backupRouter } from "./backup";
+import { pharmacyRouter } from "./pharmacy";
 
 // All business routes require login and are scoped to req.user.businessId.
 export const apiRouter = Router();
 apiRouter.use(requireAuth);
 apiRouter.use(blockSuspended);
+apiRouter.use(apiKeyGuard);
 apiRouter.use(staffFilter);
 
 apiRouter.use("/categories", categoriesRouter);
@@ -81,3 +85,6 @@ apiRouter.use("/loyalty", loyaltyRouter);
 apiRouter.use("/cashbook", cashbookRouter);
 apiRouter.use("/installments", installmentsRouter);
 apiRouter.use("/labels", labelsRouter);
+apiRouter.use("/developer", developerRouter);
+apiRouter.use("/backup", backupRouter);
+apiRouter.use("/pharmacy", pharmacyRouter);

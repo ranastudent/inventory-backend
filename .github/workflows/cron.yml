@@ -6,7 +6,7 @@ name: Scheduled jobs
 on:
   schedule:
     - cron: "0 15 * * *" # 21:00 Bangladesh time: daily summary
-    - cron: "0 3 * * *" # 09:00 Bangladesh time: low stock , due reminders, expiry alerts
+    - cron: "0 3 * * *" # 09:00 Bangladesh time: low stock, due reminders, expiry alerts, demo cleanup, webhook retries
   workflow_dispatch:
     inputs:
       job:
@@ -26,7 +26,7 @@ jobs:
         run: |
           if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then echo "jobs=${{ inputs.job }}" >> "$GITHUB_OUTPUT";
           elif [ "${{ github.event.schedule }}" = "0 15 * * *" ]; then echo "jobs=daily-summary" >> "$GITHUB_OUTPUT";
-          else echo "jobs=low-stock due-reminders expiry-alerts" >> "$GITHUB_OUTPUT"; fi
+          else echo "jobs=low-stock due-reminders expiry-alerts demo-cleanup webhooks" >> "$GITHUB_OUTPUT"; fi
       - name: Call cron endpoints
         if: env.CRON_SECRET != ''
         run: |

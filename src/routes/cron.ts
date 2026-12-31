@@ -6,6 +6,8 @@ import { businessesWithOwner, dailySummaryData, dailySummaryText } from "../serv
 import { lowStockProducts } from "../services/analytics";
 import { runDueReminders } from "../services/reminders";
 import { runExpiryAlerts } from "../services/expiry";
+import { cleanupDemos } from "../services/demo";
+import { dispatchPending } from "../services/webhooks";
 
 export const cronRouter = Router();
 
@@ -59,6 +61,8 @@ export const cronJobs: Record<string, CronJob> = {
 
 cronJobs["due-reminders"] = () => runDueReminders();
 cronJobs["expiry-alerts"] = () => runExpiryAlerts();
+cronJobs["demo-cleanup"] = async () => ({ job: "demo-cleanup", deleted: await cleanupDemos(100) });
+cronJobs["webhooks"] = async () => ({ job: "webhooks", sent: await dispatchPending(100) });
 
 cronRouter.post("/:job", async (req, res) => {
   const job = cronJobs[String(req.params.job)];

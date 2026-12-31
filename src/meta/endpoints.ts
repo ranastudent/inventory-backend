@@ -544,12 +544,92 @@ export const endpoints: Endpoint[] = [
     method: "GET", path: "/api/reports/vat", phase: 5, access: "OWNER,MANAGER", summary: "VAT collected and refunded", query: "from?, to?",
     response: "{ currentVatPercent, months: { month, sales, grossSales, taxableValue, vatCollected, vatRefunded, netVat }[], totals, split: { withVat, withoutVat } }"
   },
-  { method: "PATCH", path: "/api/users/:id", phase: 5, access: "OWNER", summary: "Users gain commissionPercent", body: "Phase 1 fields + { commissionPercent? (0-100) }", response: "User" }
+  { method: "PATCH", path: "/api/users/:id", phase: 5, access: "OWNER", summary: "Users gain commissionPercent", body: "Phase 1 fields + { commissionPercent? (0-100) }", response: "User" },
+
+  // ---- Phase 6 ----
+  {
+    method: "POST", path: "/api/auth/login", phase: 6, access: "public", summary: "Log in (two-step aware)", body: "{ email, password }",
+    response: "{ token, user: { ..., twoFactorEnabled }, business: { id, name, businessType, isDemo, demoExpiresAt } } | { twoFactorRequired: true, challengeToken, expiresInSeconds: 300 }",
+    notes: "When two-step login is on, show a 6-digit code box and call POST /api/auth/login/2fa. register also accepts businessType?=GENERAL|PHARMACY. Every login is a session (see /api/auth/sessions)."
+  },
+  {
+    method: "POST", path: "/api/auth/login/2fa", phase: 6, access: "public", summary: "Second step of login", body: "{ challengeToken, code (6 digits from the app, or a recovery code) }",
+    response: "{ token, user, business, recoveryCodesLeft? }", notes: "401 wrong code or expired step; 429 after 5 wrong codes (15 minutes). A code works only once."
+  },
+  { method: "GET", path: "/api/auth/2fa", phase: 6, access: "any", summary: "Two-step login status", response: "{ enabled, recoveryCodesLeft, setupPending }" },
+  {
+    method: "POST", path: "/api/auth/2fa/setup", phase: 6, access: "any", summary: "Start two-step login setup",
+    response: "{ secret, otpauthUri }", notes: "Show otpauthUri as a QR code for Google Authenticator / Microsoft Authenticator / Authy, plus the secret for typing. Not active until enable."
+  },
+  { method: "POST", path: "/api/auth/2fa/enable", phase: 6, access: "any", summary: "Confirm setup with a code", body: "{ code }", response: "{ enabled: true, recoveryCodes: string[10] }", notes: "Show the recovery codes once and ask the user to write them down. Other sessions are logged out." },
+  { method: "POST", path: "/api/auth/2fa/disable", phase: 6, access: "any", summary: "Turn off two-step login", body: "{ password, code }", response: "{ enabled: false }" },
+  { method: "POST", path: "/api/auth/2fa/recovery-codes", phase: 6, access: "any", summary: "New recovery codes (old ones stop working)", body: "{ code }", response: "{ recoveryCodes }" },
+  { method: "GET", path: "/api/auth/sessions", phase: 6, access: "any", summary: "Devices I am logged in on", response: "{ id, device, ip, createdAt, lastSeenAt, expiresAt, current }[]" },
+  { method: "DELETE", path: "/api/auth/sessions/:id", phase: 6, access: "any", summary: "Log out one device", response: "204" },
+  { method: "POST", path: "/api/auth/sessions/revoke-others", phase: 6, access: "any", summary: "Log out all other devices", response: "{ revoked }" },
+  { method: "POST", path: "/api/auth/logout", phase: 6, access: "any", summary: "Log out this device (the token stops working)", response: "204" },
+  { method: "POST", path: "/api/auth/change-password", phase: 6, access: "any", summary: "Change my password; other devices are logged out", body: "{ currentPassword, newPassword (min 8) }", response: "{ changed, otherSessionsEnded }" },
+  { method: "GET", path: "/api/users/:id/sessions", phase: 6, access: "OWNER", summary: "A member's devices", response: "Session[]" },
+  { method: "DELETE", path: "/api/users/:id/sessions", phase: 6, access: "OWNER", summary: "Log a member out everywhere", response: "{ revoked }", notes: "Deactivating a user or setting a new password for them also ends their sessions; role changes apply immediately." },
+  { method: "POST", path: "/api/users/:id/2fa/reset", phase: 6, access: "OWNER", summary: "Turn off a member's two-step login (lost phone)", response: "{ twoFactorEnabled: false }" },
+
+  { method: "GET", path: "/api/developer/api-keys", phase: 6, access: "OWNER", summary: "API keys (PRO)", response: "{ id, name, prefix, role, readOnly, lastUsedAt, revokedAt, createdAt }[]" },
+  {
+    method: "POST", path: "/api/developer/api-keys", phase: 6, access: "OWNER", summary: "Create an API key (shown once)", body: "{ name, role?=MANAGER|STAFF, readOnly?=true }",
+    response: "ApiKey + { key }", notes: "Use as `X-API-Key: ss_live_...` or `Authorization: Bearer ss_live_...` on any business endpoint. Keys act with their role, read-only keys allow only GET, and keys cannot reach /api/developer, /api/users, /api/backup or /api/auth. Max 10 active."
+  },
+  { method: "DELETE", path: "/api/developer/api-keys/:id", phase: 6, access: "OWNER", summary: "Revoke an API key", response: "204" },
+  { method: "GET", path: "/api/developer/events", phase: 6, access: "OWNER", summary: "Webhook events and signature format", response: "{ events, signature, retries }" },
+  { method: "GET", path: "/api/developer/webhooks", phase: 6, access: "OWNER", summary: "Webhook endpoints", response: "{ id, url, events, active, description, failures, lastStatus, lastError, lastSentAt }[]" },
+  {
+    method: "POST", path: "/api/developer/webhooks", phase: 6, access: "OWNER", summary: "Add a webhook endpoint (secret shown once)",
+    body: "{ url (https), events: ('sale.created'|'sale_return.created'|'purchase.created'|'payment.created'|'stock.low'|'order_request.created'|'*')[], description?, active? }",
+    response: "Webhook + { secret }",
+    notes: "POST JSON { id, event, createdAt, businessId, data }. Headers X-StockSathi-Event, -Delivery, -Timestamp and -Signature = 'sha256=' + HMAC-SHA256(secret, timestamp + '.' + body). Private/local addresses are refused. Max 5."
+  },
+  { method: "PUT", path: "/api/developer/webhooks/:id", phase: 6, access: "OWNER", summary: "Edit a webhook endpoint", body: "{ url?, events?, description?, active? }", response: "Webhook" },
+  { method: "DELETE", path: "/api/developer/webhooks/:id", phase: 6, access: "OWNER", summary: "Delete a webhook endpoint", response: "204" },
+  { method: "POST", path: "/api/developer/webhooks/:id/rotate-secret", phase: 6, access: "OWNER", summary: "New signing secret", response: "{ secret }" },
+  { method: "POST", path: "/api/developer/webhooks/:id/test", phase: 6, access: "OWNER", summary: "Send a ping now", response: "{ delivered, responseStatus, error }" },
+  { method: "GET", path: "/api/developer/webhooks/:id/deliveries", phase: 6, access: "OWNER", summary: "Delivery log", query: `${page}, status?=PENDING|SENDING|DELIVERED|FAILED`, response: list("{ id, event, payload, status, attempts, responseStatus, error, nextAttemptAt, deliveredAt, createdAt }") },
+  { method: "POST", path: "/api/developer/deliveries/:id/redeliver", phase: 6, access: "OWNER", summary: "Send a delivery again now", response: "{ delivered, responseStatus, error }" },
+
+  {
+    method: "GET", path: "/api/backup", phase: 6, access: "OWNER", summary: "Download all business data", query: "format?=json|xlsx",
+    response: "JSON { format: 'stocksathi-backup', version, exportedAt, business, counts, excluded, tables: { products, sales (with items), ... } } or an .xlsx workbook",
+    notes: "Never includes password hashes, 2FA secrets, API keys, webhook secrets, courier credentials, chat tokens or prescription images."
+  },
+
+  { method: "PUT", path: "/api/settings", phase: 6, access: "OWNER", summary: "Settings gain pharmacy mode", body: "earlier fields + { businessType?=GENERAL|PHARMACY, rxEnforce? }", response: "Settings + { businessType, rxEnforce, isDemo, demoExpiresAt }" },
+  { method: "POST", path: "/api/products", phase: 6, access: "OWNER,MANAGER", summary: "Products gain medicine fields", body: "earlier fields + { genericName?, strength?, dosageForm?, manufacturer?, rxRequired? }", response: "Product", notes: "Also on PUT /api/products/:id. GET /api/products?q= also matches the generic name." },
+  { method: "POST", path: "/api/sales", phase: 6, access: "any", summary: "Sales gain prescriptionId", body: "earlier fields + { prescriptionId? }", response: "Sale + { prescriptionId }", notes: "In a PHARMACY with rxEnforce on, selling an rxRequired product without prescriptionId returns 400 with details.rxRequired = product ids." },
+  { method: "GET", path: "/api/pharmacy/search", phase: 6, access: "any", summary: "Find medicines by brand or generic name", query: "q, inStock?=true", response: "{ q, count, groups: { genericName, products: Medicine[] }[] }", notes: "All /api/pharmacy routes need businessType PHARMACY (400 otherwise)." },
+  { method: "GET", path: "/api/pharmacy/alternatives/:productId", phase: 6, access: "any", summary: "Other brands of the same generic and strength", response: "{ product, alternatives: (Medicine + { priceDifference, inStock })[], otherStrengths, note }", notes: "In-stock first, then cheapest." },
+  {
+    method: "POST", path: "/api/pharmacy/prescriptions", phase: 6, access: "any", summary: "Save a prescription",
+    body: "{ patientName, patientAge?, customerId?, doctorName?, doctorRegNo?, issuedAt?, notes?, image? (data URL or base64 JPEG/PNG/WebP, max 1.5 MB) }", response: "Prescription + { hasImage }"
+  },
+  { method: "GET", path: "/api/pharmacy/prescriptions", phase: 6, access: "any", summary: "Prescriptions", query: `${page}, q? (patient or doctor), customerId?`, response: list("Prescription") },
+  { method: "GET", path: "/api/pharmacy/prescriptions/:id", phase: 6, access: "any", summary: "Prescription with its sales", response: "Prescription + { sales: { id, invoiceNo, date, total }[] }" },
+  { method: "GET", path: "/api/pharmacy/prescriptions/:id/image", phase: 6, access: "any", summary: "Prescription photo", response: "image bytes" },
+  {
+    method: "GET", path: "/api/pharmacy/dashboard", phase: 6, access: "any", summary: "Expiry buckets, prescriptions and top generics",
+    response: "{ expiry: { expired, within30Days, within60Days, within90Days: { batches, value, items } }, last30Days: { prescriptionSales, prescriptions }, topGenerics, productsWithoutGenericName }"
+  },
+
+  { method: "GET", path: "/api/demo/types", phase: 6, access: "public", summary: "Demo shop types", response: "{ hours: 24, plan: 'PRO', types: { type, name, description }[] }" },
+  {
+    method: "POST", path: "/api/demo", phase: 6, access: "public", summary: "Open a private demo shop with 30 days of sample data", body: "{ type?=pharmacy|general }",
+    response: "{ token, user, business: { ..., isDemo: true }, expiresAt, note }",
+    notes: "Use the token like a login. The shop is on PRO and is deleted after 24 hours. SMS, AI, API keys/webhooks, courier/chatbot setup, adding users, 2FA and password change are off (403). 5 per network per hour (429)."
+  },
+  { method: "POST", path: "/api/cron/demo-cleanup", phase: 6, access: "cron", summary: "Delete expired demo shops", response: "{ job, deleted }" },
+  { method: "POST", path: "/api/cron/webhooks", phase: 6, access: "cron", summary: "Send due webhook retries", response: "{ job, sent }", notes: "The server also does this every 30 seconds while it is awake." }
 ];
 
 export const conventions = [
   "Base URL: https://stocksathi-api.onrender.com. JSON in and out.",
-  "Auth: `Authorization: Bearer <token>` from /api/auth/login or /register. Every business route is scoped to the token's business.",
+  "Auth: `Authorization: Bearer <token>` from /api/auth/login, /login/2fa, /register or /api/demo. Every business route is scoped to the token's business. A 401 after logout, password change or revoke means: send the user to the login screen. PRO businesses can also use API keys (`X-API-Key`).",
   "Money and quantities are returned as Decimal STRINGS (e.g. \"120.50\", \"3.000\"). Send them as numbers or numeric strings.",
   "Dates are ISO-8601 UTC strings. `from`/`to` query values accept YYYY-MM-DD, interpreted as Bangladesh (UTC+6) calendar days; `to` is inclusive.",
   "Lists return { items, total, page, pageSize } unless noted.",

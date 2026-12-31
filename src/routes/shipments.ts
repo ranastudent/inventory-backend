@@ -3,7 +3,7 @@ import { z } from "zod";
 import type { Prisma, Shipment } from "@prisma/client";
 import { prisma } from "../lib/prisma";
 import { HttpError, badRequest, notFound } from "../lib/errors";
-import { bid, requireRole } from "../middleware/auth";
+import { bid, blockDemo, requireRole } from "../middleware/auth";
 import { logActivity } from "../lib/activity";
 import { withTx } from "../lib/tx";
 import { pageQuery, paging, zMoney, zOptText } from "../lib/validate";
@@ -32,7 +32,7 @@ couriersRouter.get("/", async (req, res) => {
   );
 });
 
-couriersRouter.put("/:provider", requireRole("OWNER"), async (req, res) => {
+couriersRouter.put("/:provider", requireRole("OWNER"), blockDemo, async (req, res) => {
   const provider = String(req.params.provider);
   if (!isProvider(provider)) throw notFound("Courier");
   const fields = [...PROVIDERS[provider].credentialFields, ...PROVIDERS[provider].optionalFields];

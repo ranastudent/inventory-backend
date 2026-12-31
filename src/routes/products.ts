@@ -25,7 +25,13 @@ const baseFields = {
   salePrice: zMoney().optional(),
   reorderLevel: zNonNegQty().optional(),
   trackBatch: z.boolean().optional(),
-  trackSerial: z.boolean().optional()
+  trackSerial: z.boolean().optional(),
+  // Pharmacy fields (any business may use them; the pharmacy screens rely on them)
+  genericName: zOptText(160),
+  strength: zOptText(40),
+  dosageForm: zOptText(40),
+  manufacturer: zOptText(120),
+  rxRequired: z.boolean().optional()
 };
 const zSerials = z.array(z.string().trim().min(1).max(80)).max(1000).optional();
 const zAttributes = z.record(z.string().trim().min(1).max(40), z.string().trim().min(1).max(60));
@@ -70,7 +76,8 @@ productsRouter.get("/", async (req, res) => {
     where.OR = [
       { name: { contains: q.q, mode: "insensitive" } },
       { sku: { contains: q.q, mode: "insensitive" } },
-      { barcode: q.q }
+      { barcode: q.q },
+      { genericName: { contains: q.q, mode: "insensitive" } }
     ];
   }
   if (q.lowStock) where.stock = { lte: prisma.product.fields.reorderLevel };
@@ -125,7 +132,12 @@ productsRouter.post("/", requireRole("OWNER", "MANAGER"), async (req, res) => {
         salePrice: data.salePrice ?? 0,
         reorderLevel: data.reorderLevel ?? 0,
         trackBatch: data.trackBatch ?? false,
-        trackSerial: data.trackSerial ?? false
+        trackSerial: data.trackSerial ?? false,
+        genericName: data.genericName ?? null,
+        strength: data.strength ?? null,
+        dosageForm: data.dosageForm ?? null,
+        manufacturer: data.manufacturer ?? null,
+        rxRequired: data.rxRequired ?? false
       }
     });
     await receiveOpening(tx, req, p, data);
@@ -196,7 +208,12 @@ productsRouter.put("/:id", requireRole("OWNER", "MANAGER"), async (req, res) => 
         reorderLevel: data.reorderLevel,
         active: data.active,
         trackBatch: data.trackBatch,
-        trackSerial: data.trackSerial
+        trackSerial: data.trackSerial,
+        genericName: data.genericName,
+        strength: data.strength,
+        dosageForm: data.dosageForm,
+        manufacturer: data.manufacturer,
+        rxRequired: data.rxRequired
       },
       include: { category: { select: { id: true, name: true } } }
     });

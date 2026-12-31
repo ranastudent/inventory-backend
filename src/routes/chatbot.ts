@@ -4,7 +4,7 @@ import { z } from "zod";
 import { Prisma } from "@prisma/client";
 import { prisma } from "../lib/prisma";
 import { HttpError, badRequest, notFound } from "../lib/errors";
-import { bid, requireRole } from "../middleware/auth";
+import { bid, blockDemo, requireRole } from "../middleware/auth";
 import { withTx } from "../lib/tx";
 import { logActivity } from "../lib/activity";
 import { pageQuery, paging, zMoney, zPaymentMethod } from "../lib/validate";
@@ -50,7 +50,7 @@ const settingsSchema = z.object({
   regenerateKey: z.boolean().optional()
 });
 
-chatbotRouter.put("/settings", requireRole("OWNER"), async (req, res) => {
+chatbotRouter.put("/settings", requireRole("OWNER"), blockDemo, async (req, res) => {
   const { regenerateKey, ...data } = settingsSchema.parse(req.body);
   const businessId = bid(req);
   await getOrCreateConfig(businessId);

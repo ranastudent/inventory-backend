@@ -291,7 +291,89 @@ async function phase5() {
   }
 }
 
-const phases: Record<number, () => Promise<void>> = { 1: phase1, 2: phase2, 3: phase3, 4: phase4, 5: phase5 };
+async function phase6() {
+  const docs = await call("GET", "/api/meta/docs", undefined, [200], false);
+  check("docs list demo endpoint", docs?.endpoints?.some((e: any) => e.path === "/api/demo"));
+  const main = token;
+
+  // Sessions: a second login can be logged out on its own
+  const second = await call("POST", "/api/auth/login", { email: ctx.email, password: "smoke-pass-123" }, [200], false);
+  const sessions = await call("GET", "/api/auth/sessions");
+  check("sessions listed", Array.isArray(sessions) && sessions.length >= 2 && sessions.some((x: any) => x.current), sessions);
+  const mine = sessions.find((x: any) => x.current);
+  const other = sessions.filter((x: any) => !x.current).sort((a: any, b: any) => b.createdAt.localeCompare(a.createdAt))[0];
+  await call("DELETE", `/api/auth/sessions/${other.id}`, undefined, [204]);
+  token = second.token;
+  await call("GET", "/api/auth/me", undefined, [401]);
+  token = main;
+  check("this device stays logged in", !!mine);
+
+  // Two-step login with the authenticator code and a recovery code
+  const { totp } = await import("../src/lib/totp");
+  const setup = await call("POST", "/api/auth/2fa/setup");
+  const enabled = await call("POST", "/api/auth/2fa/enable", { code: totp(setup.secret) });
+  check("2fa enabled with 10 recovery codes", enabled?.recoveryCodes?.length === 10, enabled);
+  const step1 = await call("POST", "/api/auth/login", { email: ctx.email, password: "smoke-pass-123" }, [200], false);
+  check("login asks for the second step", step1?.twoFactorRequired === true && !step1?.token, step1);
+  await call("POST", "/api/auth/login/2fa", { challengeToken: step1.challengeToken, code: "000000" }, [401], false);
+  const step2 = await call("POST", "/api/auth/login/2fa", { challengeToken: step1.challengeToken, code: enabled.recoveryCodes[0] }, [200], false);
+  check("recovery code logs in", !!step2?.token && step2?.recoveryCodesLeft === 9, step2);
+  await call("POST", "/api/auth/2fa/disable", { password: "smoke-pass-123", code: enabled.recoveryCodes[1] });
+
+  // Backup
+  const backup = await call("GET", "/api/backup");
+  check("backup has data, no secrets", backup?.format === "stocksathi-backup" && backup?.counts?.products > 0 && !JSON.stringify(backup).includes("passwordHash"), backup?.counts);
+  const xlsx = await fetch(`${BASE}/api/backup?format=xlsx`, { headers: { Authorization: `Bearer ${token}` } });
+  check("backup xlsx", xlsx.status === 200 && Buffer.from(await xlsx.arrayBuffer()).subarray(0, 2).toString() === "PK", xlsx.status);
+
+  // API keys need PRO
+  const keys = await call("GET", "/api/developer/api-keys", undefined, [402]);
+  check("api keys need PRO", keys?.details?.requiredPlan === "PRO", keys);
+
+  // Pharmacy mode
+  await call("GET", "/api/pharmacy/search?q=napa", undefined, [400]);
+  await call("PUT", "/api/settings", { businessType: "PHARMACY", rxEnforce: true });
+  const napa = await call("POST", "/api/products", { name: "Smoke Napa 500", genericName: "Paracetamol", strength: "500 mg", dosageForm: "Tablet", salePrice: 12, costPrice: 9, openingStock: 0 });
+  await call("POST", "/api/products", { name: "Smoke Ace 500", genericName: "Paracetamol", strength: "500mg", dosageForm: "Tablet", salePrice: 11, costPrice: 8, openingStock: 30 });
+  const azi = await call("POST", "/api/products", { name: "Smoke Azithro", genericName: "Azithromycin", rxRequired: true, salePrice: 120, costPrice: 100, openingStock: 5 });
+  const search = await call("GET", "/api/pharmacy/search?q=paracetamol");
+  check("generic search", search?.count === 2, search);
+  const alt = await call("GET", `/api/pharmacy/alternatives/${napa.id}`);
+  check("alternatives", alt?.alternatives?.[0]?.name === "Smoke Ace 500", alt?.alternatives);
+  const blocked = await call("POST", "/api/sales", { items: [{ productId: azi.id, quantity: 1 }], paid: 120, vat: 0 }, [400]);
+  check("prescription required", /prescription/i.test(blocked?.error ?? ""), blocked);
+  const rx = await call("POST", "/api/pharmacy/prescriptions", { patientName: "Smoke Patient", doctorName: "Dr. Smoke" }, [201]);
+  const rxSale = await call("POST", "/api/sales", { items: [{ productId: azi.id, quantity: 1 }], paid: 120, vat: 0, prescriptionId: rx.id }, [201]);
+  check("sale with prescription", rxSale?.prescriptionId === rx.id, rxSale);
+  const dash = await call("GET", "/api/pharmacy/dashboard");
+  check("pharmacy dashboard", dash?.expiry && dash?.last30Days?.prescriptionSales >= 1, dash?.last30Days);
+  await call("PUT", "/api/settings", { businessType: "GENERAL", rxEnforce: false });
+
+  // Demo shop (public): PRO features work, risky ones are off
+  const types = await call("GET", "/api/demo/types", undefined, [200], false);
+  check("demo types", types?.types?.length === 2, types);
+  const demo = await call("POST", "/api/demo", { type: "pharmacy" }, [201, 429], false);
+  if (demo?.token) {
+    token = demo.token;
+    check("demo is a pharmacy", demo.business?.isDemo === true && demo.business?.businessType === "PHARMACY", demo.business);
+    const products = await call("GET", "/api/products?pageSize=50");
+    check("demo has products", products?.total >= 15, products?.total);
+    const sales = await call("GET", "/api/sales?pageSize=1");
+    check("demo has sales history", sales?.total >= 100, sales?.total);
+    const ddash = await call("GET", "/api/pharmacy/dashboard");
+    check("demo has expiring stock", ddash?.expiry?.expired?.batches >= 1, ddash?.expiry?.expired);
+    await call("GET", "/api/reports/abc");
+    const coupons = await call("GET", "/api/coupons");
+    check("demo coupon", JSON.stringify(coupons).includes("WELCOME10"), coupons);
+    await call("GET", "/api/developer/api-keys", undefined, [403]);
+    await call("POST", "/api/users", { name: "x", email: `x${Date.now()}@stocksathi.test`, password: "password123", role: "STAFF" }, [403]);
+    token = main;
+  } else {
+    console.log("NOTE demo limit reached for this network; skipped demo checks");
+  }
+}
+
+const phases: Record<number, () => Promise<void>> = { 1: phase1, 2: phase2, 3: phase3, 4: phase4, 5: phase5, 6: phase6 };
 
 export function registerPhase(n: number, fn: () => Promise<void>) {
   phases[n] = fn;

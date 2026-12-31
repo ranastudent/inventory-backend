@@ -37,9 +37,9 @@ planRouter.get("/", async (req, res) => {
 /** Blocks every business route of a suspended business (login and /api/auth/me still work). */
 export async function blockSuspended(req: Request, _res: Response, next: NextFunction) {
   try {
-    const b = await prisma.business.findUnique({ where: { id: bid(req) }, select: { suspended: true } });
-    if (!b) return next(new HttpError(401, "Business not found"));
-    if (b.suspended) return next(new HttpError(403, "This business account is suspended. Please contact support."));
+    const suspended = req.user?.suspended ?? (await prisma.business.findUnique({ where: { id: bid(req) }, select: { suspended: true } }))?.suspended;
+    if (suspended === undefined) return next(new HttpError(401, "Business not found"));
+    if (suspended) return next(new HttpError(403, "This business account is suspended. Please contact support."));
     next();
   } catch (e) {
     next(e);

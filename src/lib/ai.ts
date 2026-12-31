@@ -69,6 +69,8 @@ export function textOf(msg: AiMessage): string {
 
 /** Counts one AI request against the business's daily limit (Bangladesh day). 429 when exceeded. */
 export async function consumeAiQuota(businessId: string) {
+  const biz = await prisma.business.findUnique({ where: { id: businessId }, select: { isDemo: true } });
+  if (biz?.isDemo) throw new HttpError(403, "AI is not available in the demo. Create a free account to use it.");
   const limit = await aiLimitFor(businessId);
   const day = bdDateKey(new Date());
   const rows = await prisma.$queryRaw<{ count: number }[]>`

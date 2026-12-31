@@ -22,7 +22,11 @@ export const settingsSelect = {
   dueReminderDays: true,
   largeAdjustmentValue: true,
   oddHourStart: true,
-  oddHourEnd: true
+  oddHourEnd: true,
+  businessType: true,
+  rxEnforce: true,
+  isDemo: true,
+  demoExpiresAt: true
 } as const;
 
 settingsRouter.get("/", async (req, res) => {
@@ -42,7 +46,11 @@ const updateSchema = z.object({
   largeAdjustmentValue: zMoney().optional(),
   /** Odd hours (Bangladesh time, 0-23). Equal values turn the check off */
   oddHourStart: z.number().int().min(0).max(23).optional(),
-  oddHourEnd: z.number().int().min(0).max(23).optional()
+  oddHourEnd: z.number().int().min(0).max(23).optional(),
+  /** PHARMACY turns on generic search, alternatives and prescriptions */
+  businessType: z.enum(["GENERAL", "PHARMACY"]).optional(),
+  /** Pharmacy: a sale of a prescription-only medicine needs a prescription */
+  rxEnforce: z.boolean().optional()
 });
 
 settingsRouter.put("/", requireRole("OWNER"), async (req, res) => {

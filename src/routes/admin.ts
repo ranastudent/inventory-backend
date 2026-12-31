@@ -5,7 +5,7 @@ import { z } from "zod";
 import type { Plan, Prisma } from "@prisma/client";
 import { prisma } from "../lib/prisma";
 import { HttpError, notFound } from "../lib/errors";
-import { requireAuth } from "../middleware/auth";
+import { denyApiKey, requireAuth } from "../middleware/auth";
 import { pageQuery, paging } from "../lib/validate";
 import { PLANS, effectivePlan, usageOf } from "../services/plans";
 import { startOfBdMonth, addDays } from "../lib/time";
@@ -34,7 +34,7 @@ async function requireSuperAdmin(req: Request, _res: Response, next: NextFunctio
 }
 
 export const adminRouter = Router();
-adminRouter.use(requireAuth, requireSuperAdmin);
+adminRouter.use(requireAuth, denyApiKey, requireSuperAdmin);
 
 function planView(b: { plan: Plan; planExpiresAt: Date | null }) {
   const eff = effectivePlan(b);
