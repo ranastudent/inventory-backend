@@ -7,6 +7,8 @@ import { errorHandler } from "./lib/errors";
 import { prisma } from "./lib/prisma";
 import { authRouter } from "./routes/auth";
 import { apiRouter } from "./routes";
+import { metaRouter } from "./routes/meta";
+import { cronRouter } from "./routes/cron";
 
 export function createApp() {
   const app = express();
@@ -40,6 +42,9 @@ export function createApp() {
     }
   });
 
+  // Public routes first: apiRouter requires auth for everything else under /api
+  app.use("/api/meta", metaRouter);
+  app.use("/api/cron", cronRouter);
   app.use("/api/auth", authRouter);
   app.use("/api", apiRouter);
 

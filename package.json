@@ -13,13 +13,14 @@
     "start": "node dist/server.js",
     "start:prod": "prisma migrate deploy && node dist/server.js",
     "typecheck": "tsc --noEmit",
-    "lint": "eslint src tests",
+    "lint": "eslint src tests scripts",
     "test": "vitest run",
     "db:migrate": "prisma migrate dev",
     "db:deploy": "prisma migrate deploy",
     "db:seed": "tsx prisma/seed.ts",
     "check": "npm run lint && npm run typecheck && npm run test",
-    "prepare": "simple-git-hooks || true"
+    "prepare": "simple-git-hooks || true",
+    "docs": "tsx scripts/gen-docs.ts"
   },
   "simple-git-hooks": {
     "pre-push": "npm run check"

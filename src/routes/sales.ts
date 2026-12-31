@@ -1,0 +1,163 @@
+import { Router } from "express";
+import { z } from "zod";
+import type { Prisma } from "@prisma/client";
+import { prisma } from "../lib/prisma";
+import { badRequest, notFound } from "../lib/errors";
+import { bid } from "../middleware/auth";
+import { withTx } from "../lib/tx";
+import { logActivity } from "../lib/activity";
+import { pageQuery, paging, zId, zMoney, zOptText, zPaymentMethod, zQty } from "../lib/validate";
+import { loadProducts, moveStock } from "../services/stock";
+import { nextNumber } from "../lib/sequence";
+import { dec, money, sum } from "../lib/decimal";
+import { parseRange } from "../lib/time";
+
+export const salesRouter = Router();
+
+export const saleCreateSchema = z.object({
+  customerId: zId.optional().nullable(),
+  items: z
+    .array(z.object({ productId: zId, quantity: zQty(), unitPrice: zMoney().optional() }))
+    .min(1)
+    .max(500),
+  discount: zMoney().optional(),
+  vat: zMoney().optional(),
+  paid: zMoney().optional(),
+  paymentMethod: zPaymentMethod.optional(),
+  note: zOptText(500)
+});
+export type SaleInput = z.infer<typeof saleCreateSchema>;
+
+const listQuery = pageQuery.extend({
+  from: z.string().optional(),
+  to: z.string().optional(),
+  customerId: z.string().optional(),
+  q: z.string().trim().max(60).optional()
+});
+
+const saleInclude = {
+  customer: true,
+  items: { include: { product: { select: { id: true, name: true, sku: true, unit: true, barcode: true } } } }
+} satisfies Prisma.SaleInclude;
+
+salesRouter.get("/", async (req, res) => {
+  const q = listQuery.parse(req.query);
+  const where: Prisma.SaleWhereInput = { businessId: bid(req) };
+  if (q.from || q.to) {
+    const r = parseRange(q.from, q.to, 3650);
+    where.date = { gte: r.from, lt: r.to };
+  }
+  if (q.customerId) where.customerId = q.customerId;
+  if (q.q) where.invoiceNo = { contains: q.q, mode: "insensitive" };
+  const [items, total] = await Promise.all([
+    prisma.sale.findMany({
+      where,
+      orderBy: { date: "desc" },
+      include: { customer: { select: { id: true, name: true, phone: true } }, _count: { select: { items: true } } },
+      ...paging(q)
+    }),
+    prisma.sale.count({ where })
+  ]);
+  res.json({
+    items: items.map((s) => ({ ...s, profit: s.total.sub(s.vat).sub(s.costTotal) })),
+    total,
+    page: q.page,
+    pageSize: q.pageSize
+  });
+});
+
+salesRouter.get("/:id", async (req, res) => {
+  const businessId = bid(req);
+  const s = await prisma.sale.findFirst({ where: { id: String(req.params.id), businessId }, include: saleInclude });
+  if (!s) throw notFound("Sale");
+  const business = await prisma.business.findUniqueOrThrow({ where: { id: businessId } });
+  res.json({ ...s, profit: s.total.sub(s.vat).sub(s.costTotal), business });
+});
+
+/** Creates a sale inside an existing transaction. Shared with POS-like flows (voice, chatbot orders). */
+export async function createSale(tx: Prisma.TransactionClient, businessId: string, userId: string, data: SaleInput) {
+  let customer = null;
+  if (data.customerId) {
+    customer = await tx.customer.findFirst({ where: { id: data.customerId, businessId } });
+    if (!customer) throw badRequest("Customer not found");
+  }
+  const products = await loadProducts(tx, businessId, data.items.map((i) => i.productId));
+
+  const lines = data.items.map((i) => {
+    const p = products.get(i.productId)!;
+    const unitPrice = i.unitPrice ?? p.salePrice;
+    return { productId: p.id, quantity: i.quantity, unitPrice, unitCost: p.costPrice, total: money(i.quantity.mul(unitPrice)) };
+  });
+  const subtotal = money(sum(lines.map((l) => l.total)));
+  const discount = money(data.discount ?? 0);
+  if (discount.greaterThan(subtotal)) throw badRequest("Discount cannot exceed the subtotal");
+  const vat = money(data.vat ?? 0);
+  const total = subtotal.sub(discount).add(vat);
+  const tendered = money(data.paid ?? total);
+  const paid = tendered.greaterThan(total) ? total : tendered;
+  const change = tendered.sub(paid);
+  const due = total.sub(paid);
+  const costTotal = money(sum(lines.map((l) => l.quantity.mul(l.unitCost))));
+
+  if (due.greaterThan(0)) {
+    if (!customer) throw badRequest("A customer is required for a sale with due (baki)");
+    if (customer.creditLimit !== null) {
+      const after = dec(customer.balanceDue).add(due);
+      if (after.greaterThan(customer.creditLimit)) {
+        throw badRequest(
+          `Credit limit exceeded for ${customer.name}: limit ${customer.creditLimit}, current due ${customer.balanceDue}, this sale adds ${due}`,
+          { creditLimit: customer.creditLimit.toString(), balanceDue: customer.balanceDue.toString(), saleDue: due.toString() }
+        );
+      }
+    }
+  }
+
+  const invoiceNo = await nextNumber(tx, businessId, "INV");
+  const sale = await tx.sale.create({
+    data: {
+      businessId,
+      invoiceNo,
+      customerId: customer?.id ?? null,
+      subtotal,
+      discount,
+      vat,
+      total,
+      paid,
+      due,
+      costTotal,
+      paymentMethod: data.paymentMethod ?? (paid.isZero() ? "DUE" : "CASH"),
+      note: data.note ?? null,
+      userId,
+      items: { create: lines }
+    }
+  });
+
+  for (const l of lines) {
+    await moveStock(tx, {
+      businessId,
+      productId: l.productId,
+      delta: l.quantity.neg(),
+      type: "SALE",
+      unitCost: l.unitCost,
+      refType: "SALE",
+      refId: sale.id,
+      userId
+    });
+  }
+  if (due.greaterThan(0)) {
+    await tx.customer.update({ where: { id: customer!.id }, data: { balanceDue: { increment: due } } });
+  }
+  const full = await tx.sale.findUniqueOrThrow({ where: { id: sale.id }, include: saleInclude });
+  return { ...full, profit: full.total.sub(full.vat).sub(full.costTotal), change };
+}
+
+salesRouter.post("/", async (req, res) => {
+  const data = saleCreateSchema.parse(req.body);
+  const businessId = bid(req);
+  const sale = await withTx(async (tx) => {
+    const s = await createSale(tx, businessId, req.user!.id, data);
+    await logActivity(tx, req, "create", "sale", s.id, { invoiceNo: s.invoiceNo, total: s.total.toString(), due: s.due.toString() });
+    return s;
+  });
+  res.status(201).json(sale);
+});

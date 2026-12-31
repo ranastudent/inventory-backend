@@ -19,6 +19,11 @@ npm run dev               # http://localhost:4000
 - GitHub Actions (`.github/workflows/ci.yml`) runs lint, typecheck, tests against Postgres 17 and a build on every push.
 - Render auto-deploys **only after CI checks pass**, so a broken commit never replaces the running server.
 
+## API contract
+- `docs/API.md` (generated from `src/meta/endpoints.ts` with `npm run docs`; a test fails if it is stale)
+- Live JSON: `GET /api/meta` (highest live phase) and `GET /api/meta/docs` (full contract)
+- Things that need the owner: `docs/USER-TODO.md`
+
 ## Roadmap
 | Phase | Scope |
 |---|---|

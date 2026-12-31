@@ -61,6 +61,7 @@ model Business {
   payments       Payment[]
   stockMovements StockMovement[]
   activityLogs   ActivityLog[]
+  sequences      Sequence[]
 }
 
 model User {
@@ -185,6 +186,7 @@ model Purchase {
   total      Decimal        @db.Decimal(14, 2)
   paid       Decimal        @default(0) @db.Decimal(14, 2)
   due        Decimal        @default(0) @db.Decimal(14, 2)
+  paymentMethod PaymentMethod @default(CASH)
   note       String?
   userId     String?
   createdAt  DateTime       @default(now())
@@ -274,4 +276,14 @@ model ActivityLog {
   createdAt  DateTime @default(now())
 
   @@index([businessId, createdAt])
+}
+
+// Per-business counters for human readable numbers (PUR-000001, INV-000001, ...)
+model Sequence {
+  businessId String
+  business   Business @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  key        String
+  value      Int      @default(0)
+
+  @@id([businessId, key])
 }

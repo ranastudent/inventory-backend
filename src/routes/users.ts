@@ -1,0 +1,67 @@
+import { Router } from "express";
+import bcrypt from "bcryptjs";
+import { z } from "zod";
+import { prisma } from "../lib/prisma";
+import { HttpError, badRequest, notFound } from "../lib/errors";
+import { bid, requireRole } from "../middleware/auth";
+import { withTx } from "../lib/tx";
+import { logActivity } from "../lib/activity";
+
+export const usersRouter = Router();
+usersRouter.use(requireRole("OWNER"));
+
+const select = { id: true, name: true, email: true, role: true, active: true, createdAt: true } as const;
+
+usersRouter.get("/", async (req, res) => {
+  res.json(await prisma.user.findMany({ where: { businessId: bid(req) }, orderBy: { createdAt: "asc" }, select }));
+});
+
+const createSchema = z.object({
+  name: z.string().trim().min(2).max(80),
+  email: z.string().trim().toLowerCase().email(),
+  password: z.string().min(8).max(100),
+  role: z.enum(["MANAGER", "STAFF"])
+});
+
+usersRouter.post("/", async (req, res) => {
+  const data = createSchema.parse(req.body);
+  if (await prisma.user.findUnique({ where: { email: data.email } })) throw new HttpError(409, "An account with this email already exists");
+  const user = await withTx(async (tx) => {
+    const u = await tx.user.create({
+      data: { businessId: bid(req), name: data.name, email: data.email, role: data.role, passwordHash: await bcrypt.hash(data.password, 10) },
+      select
+    });
+    await logActivity(tx, req, "create", "user", u.id, { email: u.email, role: u.role });
+    return u;
+  });
+  res.status(201).json(user);
+});
+
+const updateSchema = z.object({
+  name: z.string().trim().min(2).max(80).optional(),
+  role: z.enum(["MANAGER", "STAFF"]).optional(),
+  active: z.boolean().optional(),
+  password: z.string().min(8).max(100).optional()
+});
+
+usersRouter.patch("/:id", async (req, res) => {
+  const data = updateSchema.parse(req.body);
+  const existing = await prisma.user.findFirst({ where: { id: String(req.params.id), businessId: bid(req) } });
+  if (!existing) throw notFound("User");
+  if (existing.role === "OWNER" && (data.role || data.active === false)) throw badRequest("The owner's role or status cannot be changed");
+  const user = await withTx(async (tx) => {
+    const u = await tx.user.update({
+      where: { id: existing.id },
+      data: {
+        name: data.name,
+        role: data.role,
+        active: data.active,
+        passwordHash: data.password ? await bcrypt.hash(data.password, 10) : undefined
+      },
+      select
+    });
+    await logActivity(tx, req, "update", "user", u.id, { role: data.role, active: data.active, passwordChanged: !!data.password });
+    return u;
+  });
+  res.json(user);
+});

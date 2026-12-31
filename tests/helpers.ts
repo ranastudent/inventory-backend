@@ -29,3 +29,37 @@ export function authed(token: string) {
     delete: (url: string) => agent.delete(url).set("Authorization", `Bearer ${token}`)
   };
 }
+
+/** Creates a MANAGER or STAFF user in the owner's business and returns its token. */
+export async function createMember(ownerToken: string, role: "MANAGER" | "STAFF") {
+  const email = uniqueEmail(role.toLowerCase());
+  const res = await authed(ownerToken).post("/api/users").send({ name: `${role} User`, email, password: "password123", role });
+  if (res.status !== 201) throw new Error(`create member failed: ${res.status} ${JSON.stringify(res.body)}`);
+  const login = await request(app).post("/api/auth/login").send({ email, password: "password123" });
+  return { token: login.body.token as string, id: res.body.id as string, email };
+}
+
+export async function createProduct(token: string, data: Record<string, unknown> = {}) {
+  const res = await authed(token)
+    .post("/api/products")
+    .send({ name: `Product ${Math.random().toString(36).slice(2, 7)}`, costPrice: 80, salePrice: 100, reorderLevel: 5, ...data });
+  if (res.status !== 201) throw new Error(`create product failed: ${res.status} ${JSON.stringify(res.body)}`);
+  return res.body;
+}
+
+export async function createCustomer(token: string, data: Record<string, unknown> = {}) {
+  const res = await authed(token).post("/api/customers").send({ name: "Karim", phone: "01700000000", ...data });
+  if (res.status !== 201) throw new Error(`create customer failed: ${res.status} ${JSON.stringify(res.body)}`);
+  return res.body;
+}
+
+export async function createSupplier(token: string, data: Record<string, unknown> = {}) {
+  const res = await authed(token).post("/api/suppliers").send({ name: "ACME Traders", ...data });
+  if (res.status !== 201) throw new Error(`create supplier failed: ${res.status} ${JSON.stringify(res.body)}`);
+  return res.body;
+}
+
+export async function stockOf(token: string, productId: string) {
+  const res = await authed(token).get(`/api/products/${productId}`);
+  return res.body.stock as string;
+}
