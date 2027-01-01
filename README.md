@@ -9,7 +9,7 @@
 
 The REST API behind StockSathi, a multi-tenant inventory, POS and accounting app for small shops and pharmacies in Bangladesh. It serves about 250 endpoints, and every business's data is kept apart by `businessId`.
 
-**[Live app](https://stocksathi-web.onrender.com)** · [API health](https://stocksathi-api.onrender.com/health) · [Live API contract](https://stocksathi-api.onrender.com/api/meta/docs) · [Frontend repository](https://github.com/ranastudent/inventory-frontend)
+**[Live site](https://stocksathi-4jy0.onrender.com)** · [Open the app](https://stocksathi-web.onrender.com) · [API health](https://stocksathi-api.onrender.com/health) · [Live API contract](https://stocksathi-api.onrender.com/api/meta/docs) · [Frontend repository](https://github.com/ranastudent/inventory-frontend)
 
 ![StockSathi dashboard](https://raw.githubusercontent.com/ranastudent/inventory-frontend/main/docs/screenshots/after-dashboard-light-en.png)
 
