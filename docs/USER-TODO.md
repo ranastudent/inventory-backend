@@ -61,3 +61,8 @@ Nothing is required; all of it works on the free Render/Neon setup.
 - Render's free server sleeps after 15 minutes without traffic, so the first demo of the day can take ~1 minute while it wakes up.
 - Demo shops are private to each visitor, on the PRO plan, and deleted after 24 hours. SMS, AI, API keys/webhooks, courier and chatbot setup, adding users, 2FA and password change are switched off in demos. Each network can open 5 demos per hour; at most 300 run at once.
 - Prescription photos are stored in the database (max 1.5 MB each). Neon's free tier has 0.5 GB of storage; ask shops to send compressed photos.
+
+## Sign in with Google
+Done by the owner (1 Jan 2027): Google Cloud project "StockSathi", published consent screen, Web OAuth client with authorized JavaScript origin `https://stocksathi-web.onrender.com`; the public client ID is set on Render as `GOOGLE_CLIENT_ID` (backend) and `NEXT_PUBLIC_GOOGLE_CLIENT_ID` (frontend). No client secret is needed.
+- [ ] If the frontend ever moves to another address (custom domain), add that origin in Google Cloud Console → APIs & Services → Credentials → the Web client → **Authorized JavaScript origins**, or the Google button will fail there.
+- To turn Google sign-in off, remove `GOOGLE_CLIENT_ID` on Render: `GET /api/auth/config` then says `googleEnabled: false` and `POST /api/auth/google` answers 503.

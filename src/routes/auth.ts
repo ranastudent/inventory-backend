@@ -11,6 +11,8 @@ import { blockDemo, denyApiKey, requireAuth, signToken, tokenLifetimeMs } from "
 import { newTotpSecret, otpauthUri, verifyTotp } from "../lib/totp";
 import { open, seal, sha256 } from "../lib/secretBox";
 import { logActivity } from "../lib/activity";
+import { googleClientId, verifyGoogleCredential } from "../lib/google";
+import { loginLimiter } from "../lib/rateLimit";
 
 export const authRouter = Router();
 
@@ -28,8 +30,18 @@ const loginSchema = z.object({
   password: z.string().min(1)
 });
 
-export function publicUser(u: { id: string; name: string; email: string; role: string; businessId: string; totpEnabled?: boolean }) {
-  return { id: u.id, name: u.name, email: u.email, role: u.role, businessId: u.businessId, twoFactorEnabled: !!u.totpEnabled };
+export function publicUser(u: { id: string; name: string; email: string; role: string; businessId: string; totpEnabled?: boolean; passwordHash?: string | null; googleSub?: string | null }) {
+  return {
+    id: u.id,
+    name: u.name,
+    email: u.email,
+    role: u.role,
+    businessId: u.businessId,
+    twoFactorEnabled: !!u.totpEnabled,
+    // false for Google-only accounts: change-password then needs no currentPassword
+    hasPassword: u.passwordHash !== null,
+    googleLinked: !!u.googleSub
+  };
 }
 
 const publicBusiness = (b: { id: string; name: string; businessType?: string; isDemo?: boolean; demoExpiresAt?: Date | null }) => ({
@@ -54,6 +66,33 @@ export async function startSession(user: Pick<User, "id" | "businessId" | "role"
   return signToken({ ...user, sid: s.id });
 }
 
+/** Writes an activity row for a public auth event (no req.user yet). */
+async function logAuthEvent(user: Pick<User, "id" | "businessId">, action: string, meta: Record<string, string>) {
+  await prisma.activityLog.create({ data: { businessId: user.businessId, userId: user.id, action, entity: "user", entityId: user.id, meta } });
+}
+
+/** Creates a business with its OWNER account. Shared by /register and /google so both get the same defaults. */
+async function createOwnerBusiness(data: {
+  businessName: string;
+  businessType?: "GENERAL" | "PHARMACY";
+  phone?: string;
+  name: string;
+  email: string;
+  passwordHash: string | null;
+  googleSub?: string;
+}) {
+  const business = await prisma.business.create({
+    data: {
+      name: data.businessName,
+      phone: data.phone,
+      businessType: data.businessType ?? "GENERAL",
+      users: { create: { name: data.name, email: data.email, passwordHash: data.passwordHash, googleSub: data.googleSub, role: "OWNER" } }
+    },
+    include: { users: true }
+  });
+  return { business, user: business.users[0] };
+}
+
 // Sign up: creates a new business with its OWNER account (multi-tenant / SaaS ready)
 authRouter.post("/register", async (req, res) => {
   const data = registerSchema.parse(req.body);
@@ -61,16 +100,8 @@ authRouter.post("/register", async (req, res) => {
   if (exists) throw new HttpError(409, "An account with this email already exists");
 
   const passwordHash = await bcrypt.hash(data.password, 10);
-  const business = await prisma.business.create({
-    data: {
-      name: data.businessName,
-      phone: data.phone,
-      businessType: data.businessType ?? "GENERAL",
-      users: { create: { name: data.name, email: data.email, passwordHash, role: "OWNER" } }
-    },
-    include: { users: true }
-  });
-  const user = business.users[0];
+  const { business, user } = await createOwnerBusiness({ ...data, passwordHash });
+  await logAuthEvent(user, "register", { method: "password" });
   const token = await startSession(user, req);
   res.status(201).json({ token, user: publicUser(user), business: publicBusiness(business) });
 });
@@ -84,18 +115,88 @@ function challengeToken(userId: string) {
   return jwt.sign({ id: userId, purpose: "2fa" }, env.jwtSecret, { expiresIn: `${CHALLENGE_MINUTES}m` });
 }
 
-authRouter.post("/login", async (req, res) => {
+const twoFactorStep = (userId: string) => ({ twoFactorRequired: true, challengeToken: challengeToken(userId), expiresInSeconds: CHALLENGE_MINUTES * 60 });
+
+authRouter.post("/login", loginLimiter, async (req, res) => {
   const data = loginSchema.parse(req.body);
   const user = await prisma.user.findUnique({ where: { email: data.email }, include: { business: true } });
-  if (!user || !user.active || !(await bcrypt.compare(data.password, user.passwordHash))) {
+  if (user?.active && !user.passwordHash) {
+    // Created with Google and no password set yet
+    throw new HttpError(401, "This account uses Sign in with Google. Use the Google button, or set a password in your profile first.", { googleOnly: true });
+  }
+  if (!user || !user.active || !(await bcrypt.compare(data.password, user.passwordHash!))) {
     throw new HttpError(401, "Invalid email or password");
   }
   if (user.totpEnabled) {
     // Password was right; the code from the authenticator app is still needed
-    return res.json({ twoFactorRequired: true, challengeToken: challengeToken(user.id), expiresInSeconds: CHALLENGE_MINUTES * 60 });
+    return res.json(twoFactorStep(user.id));
   }
   const token = await startSession(user, req);
   res.json({ token, user: publicUser(user), business: publicBusiness(user.business) });
+});
+
+// ---------------- Sign in with Google (Google Identity Services ID token) ----------------
+// Public config so the frontend can show or hide the Google button
+authRouter.get("/config", (_req, res) => {
+  const id = googleClientId();
+  res.json({ googleEnabled: !!id, googleClientId: id || null, passwordLogin: true });
+});
+
+const googleSchema = z.object({
+  credential: z.string().min(20).max(5000),
+  businessName: z.string().trim().min(2).max(120).optional(),
+  businessType: z.enum(["GENERAL", "PHARMACY"]).optional(),
+  phone: z.string().trim().max(30).optional()
+});
+
+authRouter.post("/google", loginLimiter, async (req, res) => {
+  const audience = googleClientId();
+  if (!audience) throw new HttpError(503, "Google sign-in is not configured");
+  const data = googleSchema.parse(req.body);
+
+  let g: Awaited<ReturnType<typeof verifyGoogleCredential>>;
+  try {
+    g = await verifyGoogleCredential(data.credential, audience);
+  } catch {
+    throw new HttpError(401, "Google sign-in failed. Please try again.");
+  }
+  if (!g.emailVerified) throw new HttpError(401, "Your Google account's email is not verified");
+
+  const user = await prisma.user.findFirst({ where: { email: { equals: g.email, mode: "insensitive" } }, include: { business: true } });
+  if (user) {
+    if (!user.active) throw new HttpError(401, "Account not found or disabled");
+    if (user.googleSub && user.googleSub !== g.sub) throw new HttpError(409, "This email is linked to a different Google account");
+    if (!user.googleSub) {
+      const other = await prisma.user.findUnique({ where: { googleSub: g.sub } });
+      if (other) throw new HttpError(409, "This Google account is already linked to another user");
+      await prisma.user.update({ where: { id: user.id }, data: { googleSub: g.sub } });
+      user.googleSub = g.sub;
+      await logAuthEvent(user, "link_google", { email: g.email });
+    }
+    // Same second step as the password login
+    if (user.totpEnabled) return res.json(twoFactorStep(user.id));
+    await logAuthEvent(user, "login", { method: "google" });
+    const token = await startSession(user, req);
+    return res.json({ token, user: publicUser(user), business: publicBusiness(user.business) });
+  }
+
+  const name = (g.name || g.email.split("@")[0]).slice(0, 80);
+  // New person: the frontend asks for the shop name/type and calls again with the same credential
+  if (!data.businessName) return res.json({ needsBusiness: true, email: g.email, name });
+
+  if (await prisma.user.findUnique({ where: { googleSub: g.sub } })) throw new HttpError(409, "This Google account is already linked to another user");
+  const { business, user: owner } = await createOwnerBusiness({
+    businessName: data.businessName,
+    businessType: data.businessType,
+    phone: data.phone,
+    name: name.length >= 2 ? name : `${name} (Owner)`,
+    email: g.email,
+    passwordHash: null,
+    googleSub: g.sub
+  });
+  await logAuthEvent(owner, "register", { method: "google" });
+  const token = await startSession(owner, req);
+  res.status(201).json({ token, user: publicUser(owner), business: publicBusiness(business) });
 });
 
 const normCode = (c: string) => c.replace(/[\s-]/g, "").toUpperCase();
@@ -206,10 +307,11 @@ me.post("/2fa/enable", blockDemo, async (req, res) => {
 });
 
 me.post("/2fa/disable", async (req, res) => {
-  const { password, code } = z.object({ password: z.string().min(1), code: z.string().trim().min(6).max(20) }).parse(req.body);
+  const { password, code } = z.object({ password: z.string().optional(), code: z.string().trim().min(6).max(20) }).parse(req.body);
   const u = await prisma.user.findUniqueOrThrow({ where: { id: req.user!.id } });
   if (!u.totpEnabled) throw badRequest("Two-step login is not on");
-  if (!(await bcrypt.compare(password, u.passwordHash))) throw new HttpError(401, "Wrong password");
+  // Google-only accounts have no password; the code alone is the proof
+  if (u.passwordHash && !(password && (await bcrypt.compare(password, u.passwordHash)))) throw new HttpError(401, "Wrong password");
   await checkSecondFactor(u, code);
   await prisma.user.update({ where: { id: u.id }, data: { totpEnabled: false, totpSecret: null, totpPending: null, totpLastStep: null, recoveryCodes: [] } });
   await logActivity(prisma, req, "disable_2fa", "user", u.id, {});
@@ -260,12 +362,13 @@ me.post("/logout", async (req, res) => {
 });
 
 me.post("/change-password", blockDemo, async (req, res) => {
-  const data = z.object({ currentPassword: z.string().min(1), newPassword: z.string().min(8).max(100) }).parse(req.body);
+  const data = z.object({ currentPassword: z.string().optional(), newPassword: z.string().min(8).max(100) }).parse(req.body);
   const u = await prisma.user.findUniqueOrThrow({ where: { id: req.user!.id } });
-  if (!(await bcrypt.compare(data.currentPassword, u.passwordHash))) throw new HttpError(401, "Wrong password");
+  // Accounts created with Google have no password yet: they may set one without a current password
+  if (u.passwordHash && !(data.currentPassword && (await bcrypt.compare(data.currentPassword, u.passwordHash)))) throw new HttpError(401, "Wrong password");
   await prisma.user.update({ where: { id: u.id }, data: { passwordHash: await bcrypt.hash(data.newPassword, 10) } });
   // Every other device is logged out
   const r = await prisma.userSession.updateMany({ where: { userId: u.id, revokedAt: null, NOT: { id: req.user!.sessionId ?? "" } }, data: { revokedAt: new Date() } });
-  await logActivity(prisma, req, "change_password", "user", u.id, { otherSessionsEnded: r.count });
+  await logActivity(prisma, req, u.passwordHash ? "change_password" : "set_password", "user", u.id, { otherSessionsEnded: r.count });
   res.json({ changed: true, otherSessionsEnded: r.count });
 });

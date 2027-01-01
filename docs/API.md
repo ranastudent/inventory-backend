@@ -7,11 +7,11 @@ The same contract is served as JSON at `GET /api/meta/docs`; `GET /api/meta` rep
 ## Conventions
 
 - Base URL: https://stocksathi-api.onrender.com. JSON in and out.
-- Auth: `Authorization: Bearer <token>` from /api/auth/login, /login/2fa, /register or /api/demo. Every business route is scoped to the token's business. A 401 after logout, password change or revoke means: send the user to the login screen. PRO businesses can also use API keys (`X-API-Key`).
+- Auth: `Authorization: Bearer <token>` from /api/auth/login, /login/2fa, /register, /google or /api/demo. Every business route is scoped to the token's business. A 401 after logout, password change or revoke means: send the user to the login screen. PRO businesses can also use API keys (`X-API-Key`).
 - Money and quantities are returned as Decimal STRINGS (e.g. "120.50", "3.000"). Send them as numbers or numeric strings.
 - Dates are ISO-8601 UTC strings. `from`/`to` query values accept YYYY-MM-DD, interpreted as Bangladesh (UTC+6) calendar days; `to` is inclusive.
 - Lists return { items, total, page, pageSize } unless noted.
-- Errors: { error: string, details?: any } with 400 (validation/business rule), 401, 402 (plan limit), 403 (role or suspended), 404, 409 (duplicate), 422 (AI could not read the input), 429 (daily AI limit), 503 (feature not configured).
+- Errors: { error: string, details?: any } with 400 (validation/business rule), 401, 402 (plan limit), 403 (role or suspended), 404, 409 (duplicate), 422 (AI could not read the input), 429 (daily AI limit or too many login tries), 503 (feature not configured).
 - Roles: OWNER > MANAGER > STAFF. STAFF responses never include cost/profit fields (costPrice, unitCost, costTotal, profit, stockValue, ...).
 - PaymentMethod: CASH | BKASH | NAGAD | CARD | BANK | DUE. MovementType: OPENING | PURCHASE | SALE | ADJUSTMENT | SALE_RETURN | PURCHASE_RETURN | TRANSFER_IN | TRANSFER_OUT.
 
@@ -1389,7 +1389,7 @@ Log out this device (the token stops working). Access: **any**.
 ### `POST /api/auth/change-password`
 
 Change my password; other devices are logged out. Access: **any**.
-- Body: `{ currentPassword, newPassword (min 8) }`
+- Body: `{ currentPassword (omit when user.hasPassword is false), newPassword (min 8) }`
 - Response: `{ changed, otherSessionsEnded }`
 
 ### `GET /api/users/:id/sessions`
@@ -1567,3 +1567,23 @@ Delete expired demo shops. Access: **cron**.
 Send due webhook retries. Access: **cron**.
 - Response: `{ job, sent }`
 - Notes: The server also does this every 30 seconds while it is awake.
+
+### `GET /api/auth/config`
+
+Public login options (show or hide the Google button). Access: **public**.
+- Response: `{ googleEnabled: boolean, googleClientId: string | null, passwordLogin: true }`
+- Notes: googleClientId is the public Web OAuth client ID for Google Identity Services (the frontend may also use NEXT_PUBLIC_GOOGLE_CLIENT_ID). googleEnabled is false when the server has no GOOGLE_CLIENT_ID.
+
+### `POST /api/auth/google`
+
+Sign in / sign up with Google (GIS ID token). Access: **public**.
+- Body: `{ credential: string (the ID token from Google Identity Services), businessName?: string (2-120), businessType?: GENERAL|PHARMACY, phone?: string }`
+- Response: `200 { token, user, business } (existing user; same shape as /login) | 200 { twoFactorRequired: true, challengeToken, expiresInSeconds: 300 } (then POST /api/auth/login/2fa) | 200 { needsBusiness: true, email, name } (new person, no businessName sent) | 201 { token, user, business } (new business + OWNER created)`
+- Notes: Flow: send the credential alone first. On needsBusiness, ask for the shop name/type and send the SAME credential again with businessName (the ID token is valid for about an hour). An existing account is matched by email (case-insensitive) and its Google account is linked on first use. user now also has hasPassword and googleLinked. Errors: 401 invalid/expired token or unverified Google email, 401 disabled account, 409 email linked to a different Google account (or the Google account is linked to another user), 503 'Google sign-in is not configured', 429 after 20 login tries per network in 10 minutes (shared with /login).
+
+### `POST /api/auth/login`
+
+Password login for Google-only accounts. Access: **public**.
+- Body: `{ email, password }`
+- Response: `401 { error, details: { googleOnly: true } }`
+- Notes: Accounts created with Google have no password (user.hasPassword=false): show the Google button. They can set one with POST /api/auth/change-password { newPassword } (no currentPassword needed while none is set). 2fa/disable likewise needs only the code for them.

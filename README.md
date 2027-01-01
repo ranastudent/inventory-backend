@@ -24,6 +24,11 @@ npm run dev               # http://localhost:4000
 - Live JSON: `GET /api/meta` (highest live phase) and `GET /api/meta/docs` (full contract)
 - Things that need the owner: `docs/USER-TODO.md`
 
+## Login
+- Email + password (`POST /api/auth/login`), optional two-step login (TOTP, `/api/auth/2fa/*`).
+- **Sign in with Google** (`POST /api/auth/google`): the frontend gets an ID token from Google Identity Services and sends it as `credential`; the server verifies it with `google-auth-library` against `GOOGLE_CLIENT_ID` (public Web client ID, no client secret, no redirect). Existing accounts are matched by email and linked (`User.googleSub`); new people are asked for a shop name (`needsBusiness`) and get a business + OWNER account like `/register`. Accounts created this way have no password until they set one with `change-password`. `GET /api/auth/config` tells the frontend whether to show the button.
+- `/login` and `/google` share a limit of 20 tries per IP per 10 minutes.
+
 ## Roadmap
 | Phase | Scope |
 |---|---|

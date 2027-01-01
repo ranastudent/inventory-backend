@@ -568,7 +568,7 @@ export const endpoints: Endpoint[] = [
   { method: "DELETE", path: "/api/auth/sessions/:id", phase: 6, access: "any", summary: "Log out one device", response: "204" },
   { method: "POST", path: "/api/auth/sessions/revoke-others", phase: 6, access: "any", summary: "Log out all other devices", response: "{ revoked }" },
   { method: "POST", path: "/api/auth/logout", phase: 6, access: "any", summary: "Log out this device (the token stops working)", response: "204" },
-  { method: "POST", path: "/api/auth/change-password", phase: 6, access: "any", summary: "Change my password; other devices are logged out", body: "{ currentPassword, newPassword (min 8) }", response: "{ changed, otherSessionsEnded }" },
+  { method: "POST", path: "/api/auth/change-password", phase: 6, access: "any", summary: "Change my password; other devices are logged out", body: "{ currentPassword (omit when user.hasPassword is false), newPassword (min 8) }", response: "{ changed, otherSessionsEnded }" },
   { method: "GET", path: "/api/users/:id/sessions", phase: 6, access: "OWNER", summary: "A member's devices", response: "Session[]" },
   { method: "DELETE", path: "/api/users/:id/sessions", phase: 6, access: "OWNER", summary: "Log a member out everywhere", response: "{ revoked }", notes: "Deactivating a user or setting a new password for them also ends their sessions; role changes apply immediately." },
   { method: "POST", path: "/api/users/:id/2fa/reset", phase: 6, access: "OWNER", summary: "Turn off a member's two-step login (lost phone)", response: "{ twoFactorEnabled: false }" },
@@ -624,16 +624,36 @@ export const endpoints: Endpoint[] = [
     notes: "Use the token like a login. The shop is on PRO and is deleted after 24 hours. SMS, AI, API keys/webhooks, courier/chatbot setup, adding users, 2FA and password change are off (403). 5 per network per hour (429)."
   },
   { method: "POST", path: "/api/cron/demo-cleanup", phase: 6, access: "cron", summary: "Delete expired demo shops", response: "{ job, deleted }" },
-  { method: "POST", path: "/api/cron/webhooks", phase: 6, access: "cron", summary: "Send due webhook retries", response: "{ job, sent }", notes: "The server also does this every 30 seconds while it is awake." }
+  { method: "POST", path: "/api/cron/webhooks", phase: 6, access: "cron", summary: "Send due webhook retries", response: "{ job, sent }", notes: "The server also does this every 30 seconds while it is awake." },
+
+  // ---- Sign in with Google (added on top of phase 6) ----
+  {
+    method: "GET", path: "/api/auth/config", phase: 6, access: "public", summary: "Public login options (show or hide the Google button)",
+    response: "{ googleEnabled: boolean, googleClientId: string | null, passwordLogin: true }",
+    notes: "googleClientId is the public Web OAuth client ID for Google Identity Services (the frontend may also use NEXT_PUBLIC_GOOGLE_CLIENT_ID). googleEnabled is false when the server has no GOOGLE_CLIENT_ID."
+  },
+  {
+    method: "POST", path: "/api/auth/google", phase: 6, access: "public", summary: "Sign in / sign up with Google (GIS ID token)",
+    body: "{ credential: string (the ID token from Google Identity Services), businessName?: string (2-120), businessType?: GENERAL|PHARMACY, phone?: string }",
+    response:
+      "200 { token, user, business } (existing user; same shape as /login) | 200 { twoFactorRequired: true, challengeToken, expiresInSeconds: 300 } (then POST /api/auth/login/2fa) | 200 { needsBusiness: true, email, name } (new person, no businessName sent) | 201 { token, user, business } (new business + OWNER created)",
+    notes:
+      "Flow: send the credential alone first. On needsBusiness, ask for the shop name/type and send the SAME credential again with businessName (the ID token is valid for about an hour). An existing account is matched by email (case-insensitive) and its Google account is linked on first use. user now also has hasPassword and googleLinked. Errors: 401 invalid/expired token or unverified Google email, 401 disabled account, 409 email linked to a different Google account (or the Google account is linked to another user), 503 'Google sign-in is not configured', 429 after 20 login tries per network in 10 minutes (shared with /login)."
+  },
+  {
+    method: "POST", path: "/api/auth/login", phase: 6, access: "public", summary: "Password login for Google-only accounts",
+    body: "{ email, password }", response: "401 { error, details: { googleOnly: true } }",
+    notes: "Accounts created with Google have no password (user.hasPassword=false): show the Google button. They can set one with POST /api/auth/change-password { newPassword } (no currentPassword needed while none is set). 2fa/disable likewise needs only the code for them."
+  }
 ];
 
 export const conventions = [
   "Base URL: https://stocksathi-api.onrender.com. JSON in and out.",
-  "Auth: `Authorization: Bearer <token>` from /api/auth/login, /login/2fa, /register or /api/demo. Every business route is scoped to the token's business. A 401 after logout, password change or revoke means: send the user to the login screen. PRO businesses can also use API keys (`X-API-Key`).",
+  "Auth: `Authorization: Bearer <token>` from /api/auth/login, /login/2fa, /register, /google or /api/demo. Every business route is scoped to the token's business. A 401 after logout, password change or revoke means: send the user to the login screen. PRO businesses can also use API keys (`X-API-Key`).",
   "Money and quantities are returned as Decimal STRINGS (e.g. \"120.50\", \"3.000\"). Send them as numbers or numeric strings.",
   "Dates are ISO-8601 UTC strings. `from`/`to` query values accept YYYY-MM-DD, interpreted as Bangladesh (UTC+6) calendar days; `to` is inclusive.",
   "Lists return { items, total, page, pageSize } unless noted.",
-  "Errors: { error: string, details?: any } with 400 (validation/business rule), 401, 402 (plan limit), 403 (role or suspended), 404, 409 (duplicate), 422 (AI could not read the input), 429 (daily AI limit), 503 (feature not configured).",
+  "Errors: { error: string, details?: any } with 400 (validation/business rule), 401, 402 (plan limit), 403 (role or suspended), 404, 409 (duplicate), 422 (AI could not read the input), 429 (daily AI limit or too many login tries), 503 (feature not configured).",
   "Roles: OWNER > MANAGER > STAFF. STAFF responses never include cost/profit fields (costPrice, unitCost, costTotal, profit, stockValue, ...).",
   "PaymentMethod: CASH | BKASH | NAGAD | CARD | BANK | DUE. MovementType: OPENING | PURCHASE | SALE | ADJUSTMENT | SALE_RETURN | PURCHASE_RETURN | TRANSFER_IN | TRANSFER_OUT."
 ];
