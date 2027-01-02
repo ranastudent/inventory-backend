@@ -30,9 +30,19 @@ jobs:
       - name: Call cron endpoints
         if: env.CRON_SECRET != ''
         run: |
-          curl -fsS --retry 5 --retry-delay 20 --max-time 120 "$API/health" > /dev/null
+          # Render's free plan sleeps after 15 min idle; waking can take a few minutes
+          # and it may answer 502 meanwhile, so keep trying for up to ~8 minutes.
+          for i in $(seq 1 16); do
+            if curl -fsS --max-time 60 "$API/health" > /dev/null; then echo "API awake (try $i)"; break; fi
+            if [ "$i" = 16 ]; then echo "::error::API did not wake up"; exit 1; fi
+            sleep 30
+          done
           for job in ${{ steps.pick.outputs.jobs }}; do
-            code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 120 -X POST -H "x-cron-secret: $CRON_SECRET" "$API/api/cron/$job")
+            code=000
+            for t in 1 2 3; do
+              code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 120 -X POST -H "x-cron-secret: $CRON_SECRET" "$API/api/cron/$job")
+              case "$code" in 502|503|504|000) sleep 20 ;; *) break ;; esac
+            done
             echo "$job -> HTTP $code"
             if [ "$code" != "200" ] && [ "$code" != "404" ]; then exit 1; fi
           done
